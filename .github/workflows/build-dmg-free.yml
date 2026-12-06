@@ -1,0 +1,80 @@
+name: Build free macOS DMG
+
+on:
+  push:
+    branches:
+      - fix/ambient-chat-runtime-toggle
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-feature-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck:electron
+      - run: npm run typecheck:ts7
+      - run: npm run build:electron:core-smoke
+      - run: node --test electron/audio/__tests__/AmbientChatRuntimeToggle2026_12_06.test.mjs electron/audio/__tests__/ReconfigureUsesMeetingDevices2026_10_23.test.mjs src/lib/__tests__/resumedChat2026_11_03.test.mjs src/lib/__tests__/attachmentTray2026_10_24.test.mjs
+
+  build-free-dmg:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build renderer
+        run: npm run build
+
+      - name: Check Electron and feature tests
+        run: |
+          npm run typecheck:electron
+          node --test electron/audio/__tests__/AmbientChatRuntimeToggle2026_12_06.test.mjs electron/audio/__tests__/ReconfigureUsesMeetingDevices2026_10_23.test.mjs src/lib/__tests__/resumedChat2026_11_03.test.mjs src/lib/__tests__/attachmentTray2026_10_24.test.mjs
+
+      - name: Build free Electron bundle
+        env:
+          NATIVELY_CORE_SMOKE: '1'
+        run: npm run build:electron
+
+      - name: Build native module
+        run: npm run build:native
+
+      - name: Prepare macOS native dependencies
+        run: |
+          node scripts/ensure-sharp-mac-deps.js
+          node scripts/ensure-napi-canvas-mac-deps.js
+          node scripts/ensure-node-llama-cpp-mac-deps.js
+          node scripts/ensure-sqlite-vec.js
+
+      - name: Package unsigned arm64 DMG
+        run: npx --no-install electron-builder --mac dmg --arm64 --publish never
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: natively-free-macos-arm64-dmg
+          path: release/*.dmg
+          if-no-files-found: error
+          compression-level: 0

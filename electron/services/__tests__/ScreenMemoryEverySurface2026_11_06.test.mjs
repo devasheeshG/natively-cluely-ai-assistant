@@ -417,7 +417,7 @@ describe('wiring', () => {
     const at = src.indexOf("console.warn('[PhoneMirror] Failed to capture pre-turn context:', ctxErr);");
     assert.ok(at > 0);
     const after = src.slice(at, at + 1600);
-    assert.match(after, /if \(!phoneDocGrounded\) \{\s*try \{\s*const history = intelligenceManager\.conversationHistoryBlock\(context \?\? ''\);\s*if \(history\) context = context\?\.trim\(\) \? `\$\{history\}\\n\\n\$\{context\}` : history;/);
+    assert.match(after, /if \(!phoneDocGrounded\) \{\s*try \{\s*const history = intelligenceManager\.conversationHistoryBlock\(context \?\? '', message\);\s*if \(history\) context = context\?\.trim\(\) \? `\$\{history\}\\n\\n\$\{context\}` : history;/);
     assert.ok(after.indexOf('conversationHistoryBlock') < after.indexOf('intelligenceManager.addTranscript('),
       'read before the phone\'s question is added, as the 100 s snapshot is');
   });

@@ -570,6 +570,7 @@ interface Message {
   role: 'user' | 'system' | 'interviewer';
   text: string;
   isStreaming?: boolean;
+  isTranscript?: boolean;
   hasScreenshot?: boolean;
   screenshotPreview?: string;
   // Every attached screenshot's data-URL preview (screenshotPreview is the first
@@ -737,7 +738,7 @@ interface NativelyInterfaceProps {
 
 const buildConversationContextFromMessages = (items: Message[]): string =>
   items
-    .filter((m) => !(m.role === 'user' && (m.hasScreenshot || m.isQuickActionLabel)))
+    .filter((m) => !m.isTranscript && !(m.role === 'user' && (m.hasScreenshot || m.isQuickActionLabel)))
     .map(
       (m) =>
         `${m.role === 'interviewer' ? 'Interviewer' : m.role === 'user' ? 'User' : 'Assistant'}: ${m.text}`,
@@ -1492,7 +1493,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   const autoStop = useMeetingAutoStopNotice();
   // Ambient AI Chat: this meeting captures no audio (overlay/AmbientChatNotice.tsx).
   const ambientChat = useAmbientChatMeeting();
-  // Such a meeting says so from its start ("Mic is off"). ✕ hides it until the
+  // Such a meeting says so from its start ("Audio is off"). ✕ hides it until the
   // mic button is pressed; it drops when the meeting gets audio (main clears
   // ambientChat.on), and the next audio-less meeting shows it again.
   const [ambientMicDismissed, setAmbientMicDismissed] = useState(false);
@@ -5828,11 +5829,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
 
       // A resumed meeting (2026-11-03): its earlier answers come back, so the
       // chat carries on where it stopped; typed turns are Direct history too.
-      const earlier = resumedChatMessages(payload?.resumedChat);
-      if (earlier.length > 0) {
-        setMessages(earlier as Message[]);
-        directAssistHistoryRef.current = resumedDirectHistory(payload?.resumedChat);
-      }
+      const earlier = resumedChatMessages(payload?.resumedChat, payload?.resumedTranscript);
+      if (earlier.length > 0) setMessages(earlier);
+      directAssistHistoryRef.current = resumedDirectHistory(payload?.resumedChat);
 
       // Track new conversation/session if applicable?
       // Actually 'app_opened' is global, 'assistant_started' is overlay.
@@ -7389,7 +7388,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
           },
           { role: 'assistant', content: answer },
         ];
-        directAssistHistoryRef.current = completedTurns.slice(-24);
+        directAssistHistoryRef.current = completedTurns.slice(-64);
         setIsProcessing(false);
 
         if (streamingMsgIdRef.current === active.placeholderId) {
@@ -7527,7 +7526,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         // prompt rewriting or instruction injection.
         currentRequest,
         skillId: directAssistSkillId(currentRequest),
-        history: directAssistHistoryRef.current.slice(-24),
+        history: directAssistHistoryRef.current.slice(-64),
         ...(directPageContext ? { pageContext: directPageContext } : {}),
         ...(imagePaths && imagePaths.length > 0 ? { imagePaths } : {}),
         ...(transcript ? { transcript } : {}),
@@ -12339,7 +12338,7 @@ Provide only the answer, nothing else.`;
                   className="mx-4"
                   tone="warning"
                   icon={<MicOff strokeWidth={2.2} />}
-                  title={t('Mic is off')}
+                  title={t('Audio is off')}
                   message={t('Ambient AI Chat is on, so this meeting is not being heard or transcribed.')}
                   onDismiss={() => setAmbientMicDismissed(true)}
                   dismissLabel={t('Dismiss')}
@@ -12348,7 +12347,7 @@ Provide only the answer, nothing else.`;
                       variant="primary"
                       onClick={() => window.electronAPI?.setAmbientChatEnabled?.(false)}
                     >
-                      {t('Turn on mic')}
+                      {t('Turn on audio')}
                     </OverlayBannerButton>
                   }
                 />

@@ -13,7 +13,7 @@
 //  - while it holds, the notepad's status line says so, and Answer does not
 //    open a recording. It goes straight to What to Answer, which is where a
 //    Stop with nothing heard already goes (issue #540), and raises a "Mic is
-//    off" banner with Turn on mic. (An "Ambient" pill beside the settings
+//    off" banner with Turn on audio. (An "Ambient" pill beside the settings
 //    button said so too; removed 2026-10-27.);
 //  - main does not open the mic in such a meeting from the notepad's mic
 //    picker or on wake from sleep (both used to record the meeting anyway).
@@ -102,9 +102,9 @@ test('the notice follows main, not the setting: read on mount and at every meeti
 
 const BANNER_MESSAGE = 'Ambient AI Chat is on, so this meeting is not being heard or transcribed.';
 
-// 2026-10-27: the "Ambient" pill went, and the "Mic is off" banner
+// 2026-10-27: the "Ambient" pill went, and the "Audio is off" banner
 // (fold-ambient-mic) shows from the meeting's start instead.
-test('the overlay has no "Ambient" pill; the "Mic is off" banner says it instead', () => {
+test('the overlay has no "Ambient" pill; the "Audio is off" banner says it instead', () => {
   const ui = read('components/NativelyInterface.tsx');
   assert.match(ui, /useAmbientChatMeeting\(\)/, 'the overlay does not use the hook');
   assert.doesNotMatch(ui, /AmbientChip|ambient-label/, 'the pill is back beside the settings button');
@@ -115,7 +115,7 @@ test('the notepad says it too, before any other audio line (the overlay is hidde
   const notes = read('components/NotesWindow.tsx');
   assert.match(notes, /api\.getMeetingAudioCapture\?\.\(\)\.then\(\(state\) => setWithoutAudio\(state\?\.withoutAudio === true\)\)/);
   assert.match(notes, /api\.onMeetingAudioCapture\?\.\(\(state\) => setWithoutAudio\(state\?\.withoutAudio === true\)\)/);
-  assert.match(notes, /const problem = \(withoutAudio \? 'Audio is off because Ambient AI Chat is on\. Turn it off in Settings › General\.' : null\)\s*\?\? Object\.values\(problems\)\[0\] \?\? null;/);
+  assert.match(notes, /const problem = \(withoutAudio \? 'Audio is off because Ambient AI Chat is on\. Turn it off in the quick-settings dropdown\.' : null\)\s*\?\? Object\.values\(problems\)\[0\] \?\? null;/);
 });
 
 test('with Ambient AI Chat on, Answer goes to What to Answer instead of recording', () => {
@@ -136,7 +136,7 @@ test('with Ambient AI Chat on, Answer goes to What to Answer instead of recordin
 });
 
 test('the mic banner has a row in every language, and no row is left over', async () => {
-  const own = [BANNER_MESSAGE, 'Mic is off', 'Turn on mic'];
+  const own = [BANNER_MESSAGE, 'Audio is off', 'Turn on audio'];
   const mod = await import(pathToFileURL(path.join(SRC, TABLE)).href);
   assert.deepEqual([...mod.AMBIENT_CHAT_EN].sort(), own.sort());
   for (const [lang, table] of Object.entries({ ru: mod.AMBIENT_CHAT_RU, zh: mod.AMBIENT_CHAT_ZH, ja: mod.AMBIENT_CHAT_JA, es: mod.AMBIENT_CHAT_ES })) {
@@ -157,7 +157,7 @@ test('the mic banner has a row in every language, and no row is left over', asyn
 // the mic as broken. The overlay says why from the meeting's start and turns it
 // off from there; main then starts the meeting's capture instead of waiting for
 // the next one.
-test('an Ambient AI Chat meeting says "Mic is off" from its start and can turn the mic on', () => {
+test('an Ambient AI Chat meeting says "Audio is off" from its start and can turn audio on', () => {
   const ui = read('components/NativelyInterface.tsx');
   assert.match(ui, /const showAmbientMicNotice = ambientChat\.on && !ambientMicDismissed;/, 'not shown from the start, or outlives the audio-less meeting');
   assert.match(ui, /if \(!ambientChat\.on\) setAmbientMicDismissed\(false\);/, 'a dismissal carries into the next meeting');
@@ -165,15 +165,17 @@ test('an Ambient AI Chat meeting says "Mic is off" from its start and can turn t
   const body = ui.slice(start, ui.indexOf('const selectSkill', start));
   assert.match(body, /if \(ambientChat\.on\) \{\s*setAmbientMicDismissed\(false\);/, 'the mic button does not bring a dismissed notice back');
   const fold = between(ui, 'testId="fold-ambient-mic"', '</ChromeFold>');
-  assert.match(fold, /title=\{t\('Mic is off'\)\}/);
+  assert.match(fold, /title=\{t\('Audio is off'\)\}/);
   assert.match(fold, /message=\{t\('Ambient AI Chat is on, so this meeting is not being heard or transcribed\.'\)\}/);
   assert.match(fold, /onClick=\{\(\) => window\.electronAPI\?\.setAmbientChatEnabled\?\.\(false\)\}/);
-  assert.match(fold, /\{t\('Turn on mic'\)\}/);
+  assert.match(fold, /\{t\('Turn on audio'\)\}/);
 
   const main = MAIN();
   const setter = between(main, 'public setAmbientChatEnabled(', 'private startAudioForMeetingWithoutAudio(');
-  assert.match(setter, /if \(!enabled\) void this\.startAudioForMeetingWithoutAudio\(\);/, 'turning it off mid-meeting leaves the meeting silent');
-  const starter = between(main, 'private startAudioForMeetingWithoutAudio(', 'return this._inputSwitchChain;');
+  assert.match(setter, /if \(enabled\) \{[\s\S]*stopAudioForMeetingWithAmbientChat\(\)/, 'turning Ambient Chat on does not stop the active meeting audio');
+  assert.match(setter, /else \{[\s\S]*startAudioForMeetingWithoutAudio\(\)/, 'turning Ambient Chat off does not start the active meeting audio');
+  assert.match(setter, /this\._inputSwitchChain\.then\(run, run\)/, 'the transition is not serialized with input switching');
+  const starter = between(main, 'private async startAudioForMeetingWithoutAudio(', 'private async stopAudioForMeetingWithAmbientChat(');
   assert.match(starter, /if \(!this\.isMeetingActive \|\| !this\._meetingWithoutAudio\) return;/, 'opens the mic outside an audio-less meeting');
   assert.match(starter, /ensureMacMicrophoneAccess\(/, 'skips the macOS mic permission');
   assert.ok(starter.indexOf('setupSystemAudioPipeline()') < starter.indexOf("startCaptureChannels('ambientChatOff')"), 'starts channels before the pipeline exists');
@@ -183,5 +185,5 @@ test('an Ambient AI Chat meeting says "Mic is off" from its start and can turn t
   assert.ok(starter.indexOf('reconfigureAudio(') < starter.indexOf('setupSystemAudioPipeline()'), 'the devices are picked after the pipeline is built');
   assert.match(starter, /\{ start: false \}/, 'the device pick starts the channels itself');
   assert.match(starter, /else if \(!this\.isMeetingActive\) \{[\s\S]*?this\.releaseOrphanedRebuild\(\);/, 'a Stop during the setup leaves its captures built for nobody');
-  assert.match(starter, /this\._inputSwitchChain\.then\(run, run\)/, 'not serialised with mic switches');
+  assert.match(starter, /this\.startCaptureChannels\('ambientChatOff'\)/, 'the capture channels are not restarted');
 });

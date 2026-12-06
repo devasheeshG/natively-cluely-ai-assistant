@@ -169,7 +169,7 @@ test('an unresolved text-prefix skill guess falls back to plain text instead of 
 });
 
 test('attachments and captured page data are validated before Direct Assist dispatch', () => {
-  assert.match(ipc, /const DIRECT_ASSIST_MAX_IMAGES = 5/);
+  assert.match(ipc, /const DIRECT_ASSIST_MAX_IMAGES = MAX_ATTACHMENTS/);
   assert.match(ipc, /candidate\.imagePaths\.length > DIRECT_ASSIST_MAX_IMAGES/);
   assert.match(ipc, /validateImagePath\(rendererPath, userDataDir\)/);
   assert.match(ipc, /fs\.realpathSync\.native\(userDataDir\)/);
@@ -245,7 +245,8 @@ test('validated scoped fields remain intact for local provider selection and bac
 
   assert.match(streamBlock, /const directRequest: DirectAssistRequestInput = Object\.freeze/);
   assert.match(streamBlock, /pageContext: request\.pageContext/);
-  assert.match(streamBlock, /history: request\.history/);
+  assert.match(streamBlock, /const history = \[\.\.\.\(request\.history \?\? \[\]\)\]/);
+  assert.match(streamBlock, /pageContext: request\.pageContext,\s*history,/);
   assert.match(streamBlock, /transcript: request\.transcript/);
   assert.match(streamBlock, /imagePaths: request\.imagePaths/);
 });

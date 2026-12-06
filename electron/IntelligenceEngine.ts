@@ -1004,8 +1004,8 @@ export class IntelligenceEngine extends EventEmitter {
      * (2026-11-06), which read only the last 100 s of the session before and
      * so could not answer about a screenshot from earlier in the conversation.
      */
-    public conversationHistoryBlock(alreadyIn?: string): string {
-        const history = this.conversationHistoryText(alreadyIn);
+    public conversationHistoryBlock(alreadyIn?: string, query?: string): string {
+        const history = this.conversationHistoryText(alreadyIn, query);
         return history
             ? [
                 '<conversation_history data_only="true">',
@@ -1026,7 +1026,7 @@ export class IntelligenceEngine extends EventEmitter {
      * when the multi-turn history is rolled back, or when the transcript may
      * not be sent (the rule the bridge applies to the same text).
      */
-    private conversationHistoryText(alreadyIn?: string): string {
+    private conversationHistoryText(alreadyIn?: string, query?: string): string {
         try {
             if (!isIntelligenceFlagEnabled('chatHistoryMultiTurn')) return '';
             const turns = this.conversationTurns();
@@ -1043,6 +1043,7 @@ export class IntelligenceEngine extends EventEmitter {
                 screensDenied: isScopeDenied('screenshots', policy),
                 onDeviceScreens: readSelectionStaysOnDevice(),
                 alreadyIn,
+                query,
             });
         } catch { return ''; }
     }
@@ -2190,6 +2191,14 @@ export class IntelligenceEngine extends EventEmitter {
      */
     public recordPhoneTurn(answer: string, question: string, imagePaths: readonly string[] = [], startedUnder?: string): void {
         this.recordLiveTurn(answer, undefined, question, imagePaths.length, imagePaths, 'user', {
+            ...(startedUnder ? { startedUnder } : {}),
+            ...(imagePaths.length ? { backupDescribe: 'manual_use_screen' as const } : {}),
+        });
+    }
+
+    /** Record a completed desktop Direct Assist exchange in the same meeting ring. */
+    public recordManualTurn(answer: string, question: string, imagePaths: readonly string[] = [], startedUnder?: string, from: 'meeting' | 'user' = 'user'): void {
+        this.recordLiveTurn(answer, undefined, question, imagePaths.length, imagePaths, from, {
             ...(startedUnder ? { startedUnder } : {}),
             ...(imagePaths.length ? { backupDescribe: 'manual_use_screen' as const } : {}),
         });

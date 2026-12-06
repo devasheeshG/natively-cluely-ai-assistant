@@ -149,7 +149,7 @@ describe('the overlay tray, mirrored', () => {
     phone.ws.close();
   });
 
-  test('only small JPEG/PNG data URLs, at most the last 5', async () => {
+  test('only small JPEG/PNG data URLs, up to the attachment cap', async () => {
     const phone = await connectPhone();
     svc.setAttachments([
       { path: '/a', thumb: 'https://example.com/x.png' },
@@ -160,9 +160,11 @@ describe('the overlay tray, mirrored', () => {
     ]);
     await settle(30);
     assert.equal(phone.of('attachments').length, 1, 'nothing valid, nothing sent');
-    svc.setAttachments([1, 2, 3, 4, 5, 6, 7].map((n) => ({ path: '/shot-' + n, thumb: thumb(n) })));
+    const { MAX_ATTACHMENTS } = await import('../../../src/lib/attachmentTray.mjs');
+    const numbers = Array.from({ length: MAX_ATTACHMENTS + 2 }, (_, i) => i + 1);
+    svc.setAttachments(numbers.map((n) => ({ path: '/shot-' + n, thumb: thumb(n) })));
     await settle(30);
-    assert.deepEqual(phone.of('attachments').at(-1).items.map((i) => i.thumb), [3, 4, 5, 6, 7].map(thumb));
+    assert.deepEqual(phone.of('attachments').at(-1).items.map((i) => i.thumb), numbers.slice(-MAX_ATTACHMENTS).map(thumb));
     phone.ws.close();
   });
 

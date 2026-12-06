@@ -568,6 +568,7 @@ export class MeetingPersistence {
         this.liveSurface = opts?.surface ?? this.resumeBase?.surface ?? null;
         const id = this.resumeBase?.meetingId ?? crypto.randomUUID();
         if (this.resumeBase) {
+            this.session.restoreMeetingContext?.(this.resumeBase.transcript);
             this.liveUserNotes = (this.resumeBase.userNotes ?? '').slice(0, LIVE_USER_NOTES_MAX_CHARS);
             // Notes still being written for the first part stop before they save.
             this.claimWriter(this.resumeBase.meetingId);
@@ -863,6 +864,7 @@ export class MeetingPersistence {
 
         // 0. Force-save any pending interim transcript
         this.session.flushInterimTranscript();
+        await this.session.waitForUsagePreviews?.();
 
         // 1. Snapshot valid data BEFORE resetting
         const durationMs = Date.now() - this.session.getSessionStartTime();

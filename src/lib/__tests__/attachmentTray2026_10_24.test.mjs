@@ -14,25 +14,28 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const shot = (n) => ({ path: `/s/${n}.png`, preview: '' });
 const sheet = (capture, n) => ({ path: `/s/formulas-${capture}-${n}.png`, preview: '', formulaCapture: capture });
 const paths = (tray) => tray.map((s) => s.path);
-const fill = (items) => items.reduce((tray, item) => addAttachment(tray, item), []);
+const fill = (items, max) => items.reduce((tray, item) => addAttachment(tray, item, max), []);
 
 describe('addAttachment', () => {
-  test('screenshots alone: the oldest goes past five, as before; a duplicate is ignored', () => {
+  test('screenshots alone: keeps more than five, drops the oldest at capacity, and ignores duplicates', () => {
     const tray = fill([1, 2, 3, 4, 5, 6].map(shot));
-    assert.equal(MAX_ATTACHMENTS, 5);
-    assert.deepEqual(paths(tray), [2, 3, 4, 5, 6].map((n) => `/s/${n}.png`));
+    assert.equal(MAX_ATTACHMENTS, 20);
+    assert.deepEqual(paths(tray), [1, 2, 3, 4, 5, 6].map((n) => `/s/${n}.png`));
     assert.equal(addAttachment(tray, shot(4)), tray);
+    const full = fill(Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, i) => shot(i)));
+    assert.equal(full.length, MAX_ATTACHMENTS);
+    assert.equal(full[0].path, shot(1).path);
   });
 
   test('formula images take only the places left', () => {
-    const tray = fill([shot(1), shot(2), shot(3), shot(4), sheet('a', 1), sheet('a', 2)]);
+    const tray = fill([shot(1), shot(2), shot(3), shot(4), sheet('a', 1), sheet('a', 2)], 5);
     assert.deepEqual(paths(tray), ['/s/1.png', '/s/2.png', '/s/3.png', '/s/4.png', '/s/formulas-a-1.png']);
     const full = fill([1, 2, 3, 4, 5].map(shot));
-    assert.deepEqual(paths(addAttachment(full, sheet('a', 1))), paths(full));
+    assert.deepEqual(paths(addAttachment(full, sheet('a', 1), 5)), paths(full));
   });
 
   test('a screenshot taken later pushes out a formula image, the last one first', () => {
-    const tray = fill([shot(1), shot(2), sheet('a', 1), sheet('a', 2), sheet('a', 3), shot(3)]);
+    const tray = fill([shot(1), shot(2), sheet('a', 1), sheet('a', 2), sheet('a', 3), shot(3)], 5);
     assert.deepEqual(paths(tray), ['/s/1.png', '/s/2.png', '/s/formulas-a-1.png', '/s/formulas-a-2.png', '/s/3.png']);
   });
 

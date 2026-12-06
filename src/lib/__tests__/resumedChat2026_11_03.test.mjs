@@ -37,21 +37,38 @@ test('an answer without a question still shows', () => {
   assert.deepEqual(resumedChatMessages([{ type: 'chat', timestamp: 1, question: '', answer: 'Hi' }]).map((x) => x.role), ['system']);
 });
 
+test('resumed speech stays in order and separate from typed prompts', () => {
+  const restored = resumedChatMessages(
+    [{ type: 'chat', timestamp: 20, question: 'Follow up', answer: 'Answer', source: 'manual_chat' }],
+    [
+      { speaker: 'interviewer', text: 'Earlier system audio', origin: 'stt', timestamp: 10 },
+      { speaker: 'user', text: 'Follow up', origin: 'manual_chat', timestamp: 20 },
+      { speaker: 'user', text: 'Later microphone audio', origin: 'stt', timestamp: 30 },
+    ],
+  );
+  assert.deepEqual(restored.map((entry) => [entry.role, entry.text, entry.isTranscript ?? false]), [
+    ['interviewer', 'Earlier system audio', true],
+    ['user', 'Follow up', false],
+    ['system', 'Answer', false],
+    ['user', '[Me] Later microphone audio', true],
+  ]);
+});
+
 test('nothing to show: not a resume, or junk', () => {
   assert.deepEqual(resumedChatMessages(undefined), []);
   assert.deepEqual(resumedChatMessages('x'), []);
   assert.deepEqual(resumedChatMessages([null, {}]), []);
 });
 
-test('typed turns become Direct history, the last 12 pairs', () => {
+test('typed turns become Direct history within the main-process budget', () => {
   assert.deepEqual(resumedDirectHistory(entries), [
     { role: 'user', content: 'Who owns billing?' }, { role: 'assistant', content: 'Priya.' },
     { role: 'user', content: 'what did Sam say' }, { role: 'assistant', content: 'He agreed.' },
   ]);
   const many = Array.from({ length: 20 }, (_, i) => ({ type: 'chat', source: 'manual_chat', timestamp: i, question: `q${i}`, answer: `a${i}` }));
   const h = resumedDirectHistory(many);
-  assert.equal(h.length, 24);
-  assert.equal(h[0].content, 'q8');
+  assert.equal(h.length, 40);
+  assert.equal(h[0].content, 'q0');
 });
 
 test('the overlay fills its chat from the start\'s session-reset', () => {
@@ -59,6 +76,6 @@ test('the overlay fills its chat from the start\'s session-reset', () => {
   const start = src.indexOf('window.electronAPI.onSessionReset((payload)');
   assert.ok(start > 0);
   const body = src.slice(start, src.indexOf('return () => unsubscribe();', start));
-  assert.ok(body.indexOf('setMessages([])') < body.indexOf('resumedChatMessages(payload?.resumedChat)'), 'cleared first, then the earlier chat');
+  assert.ok(body.indexOf('setMessages([])') < body.indexOf('resumedChatMessages(payload?.resumedChat, payload?.resumedTranscript)'), 'cleared first, then the earlier chat');
   assert.match(body, /directAssistHistoryRef\.current = resumedDirectHistory\(payload\?\.resumedChat\)/);
 });

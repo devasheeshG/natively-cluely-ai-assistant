@@ -952,7 +952,7 @@ export interface ElectronAPI {
   onIntelligenceError: (callback: (data: { error: string, mode: string }) => void) => () => void;
   // Session Management
   /** With `resumedChat` when Resume continues a saved meeting: its earlier answers (src/lib/resumedChat.mjs). */
-  onSessionReset: (callback: (payload?: { resumedChat?: Array<{ type: string; timestamp: number; question: string; answer: string; source?: string; synthetic?: boolean; hasImages?: boolean }> }) => void) => () => void;
+  onSessionReset: (callback: (payload?: { resumedChat?: Array<{ type: string; timestamp: number; question: string; answer: string; source?: string; synthetic?: boolean; hasImages?: boolean; images?: string[]; imagePaths?: string[]; screenContext?: string }>; resumedTranscript?: Array<{ speaker: string; text: string; timestamp: number; origin?: string }> }) => void) => () => void;
 
   // Streaming listeners
   streamGeminiChat: (message: string, imagePaths?: string[], context?: string, options?: { skipSystemPrompt?: boolean, ignoreKnowledgeMode?: boolean, liveQuestion?: boolean }) => Promise<void>
@@ -1354,7 +1354,8 @@ export interface ElectronAPI {
 
   // Ambient AI Chat — when enabled, meetings run without mic/system audio capture
   getAmbientChatEnabled: () => Promise<boolean>;
-  setAmbientChatEnabled: (enabled: boolean) => Promise<{ success: boolean }>;
+  setAmbientChatEnabled: (enabled: boolean, futureOnly?: boolean) => Promise<{ success: boolean }>;
+  onAmbientChatChanged: (callback: (enabled: boolean) => void) => () => void;
   // The running meeting captures no audio (started with Ambient AI Chat on)
   getMeetingAudioCapture?: () => Promise<{ withoutAudio: boolean }>;
   onMeetingAudioCapture?: (callback: (data: { withoutAudio: boolean }) => void) => () => void;

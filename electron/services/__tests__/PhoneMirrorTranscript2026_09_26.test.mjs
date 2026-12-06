@@ -118,7 +118,7 @@ async function connectPhone() {
 describe('phone mirror live transcript', () => {
   beforeEach(fresh);
 
-  test('interviewer partials and finals reach the phone; the user mic does not', async () => {
+  test('interviewer and microphone transcript reach the phone with their speaker labels', async () => {
     svc.publishMeetingState(true);
     const phone = await connectPhone();
     svc.publishTranscript({ speaker: 'interviewer', text: 'tell me about', final: false, timestamp: 1 });
@@ -131,9 +131,25 @@ describe('phone mirror live transcript', () => {
       live.map((f) => [f.speaker, f.text, f.final, f.ts]),
       [
         ['interviewer', 'tell me about', false, 1],
+        ['user', 'my own words', true, 2],
         ['interviewer', 'Tell me about yourself.', true, 3],
       ],
     );
+    phone.ws.close();
+  });
+
+  test('a resumed meeting replays spoken lines from both channels without typed chat', async () => {
+    svc.publishMeetingState(true);
+    svc.restoreMeetingTranscript([
+      { speaker: 'interviewer', text: 'Earlier question', timestamp: 1, origin: 'stt' },
+      { speaker: 'user', text: 'Earlier reply', timestamp: 2, origin: 'stt' },
+      { speaker: 'user', text: 'A typed prompt', timestamp: 3, origin: 'manual_chat' },
+    ]);
+    const phone = await connectPhone();
+    assert.deepEqual(phone.of('transcript-history').at(-1).segments, [
+      { speaker: 'interviewer', text: 'Earlier question', ts: 1 },
+      { speaker: 'user', text: 'Earlier reply', ts: 2 },
+    ]);
     phone.ws.close();
   });
 
@@ -219,15 +235,15 @@ describe('phone mirror live transcript', () => {
 
   test('the replay buffer stays bounded over a long meeting and keeps the newest lines', async () => {
     svc.publishMeetingState(true);
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 600; i++) {
       svc.publishTranscript({ speaker: 'interviewer', text: `Line ${i} ` + 'x'.repeat(120), final: true });
     }
     const phone = await connectPhone();
     const segs = phone.of('transcript-history')[0].segments;
     const chars = segs.reduce((n, s) => n + s.text.length, 0);
-    assert.ok(segs.length <= 80, `segments bounded (got ${segs.length})`);
-    assert.ok(chars <= 12_000, `chars bounded (got ${chars})`);
-    assert.ok(segs[segs.length - 1].text.startsWith('Line 299 '), 'newest line kept');
+    assert.ok(segs.length <= 400, `segments bounded (got ${segs.length})`);
+    assert.ok(chars <= 60_000, `chars bounded (got ${chars})`);
+    assert.ok(segs[segs.length - 1].text.startsWith('Line 599 '), 'newest line kept');
     phone.ws.close();
   });
 

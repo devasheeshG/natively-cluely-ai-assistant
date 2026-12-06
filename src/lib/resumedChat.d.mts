@@ -6,14 +6,18 @@ export interface ResumedChatEntry {
   source?: string;
   synthetic?: boolean;
   hasImages?: boolean;
+  images?: string[];
+  screenContext?: string;
 }
 
-export function resumedChatMessages(entries: unknown): Array<{
+export function resumedChatMessages(entries: unknown, transcript?: unknown): Array<{
   id: string;
-  role: 'user' | 'system';
+  role: 'user' | 'system' | 'interviewer';
   text: string;
   isQuickActionLabel?: boolean;
   hasScreenshot?: boolean;
+  screenshotPreviews?: string[];
+  isTranscript?: boolean;
 }>;
 
-export function resumedDirectHistory(entries: unknown): Array<{ role: 'user' | 'assistant'; content: string }>;
+export function resumedDirectHistory(entries: unknown): Array<{ role: 'user' | 'assistant'; content: string; imagePaths?: string[] }>;

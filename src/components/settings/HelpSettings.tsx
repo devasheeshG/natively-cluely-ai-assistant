@@ -624,8 +624,8 @@ const HelpPane: React.FC<{
                         When nothing has been said for a while, Natively says it stops in 1 minute; Keep going carries on.
                     </p>
                     <SettingsNotice tone={tones.warn} icon={<TriangleAlert size={14} />} className="mb-0">
-                        With Ambient AI Chat on, in <HelpPath parts={['General']} />, meetings start without
-                        listening and the overlay says Mic is off. Turn on mic starts it.
+                        With Ambient AI Chat on, from the quick-settings dropdown, meetings start without
+                        microphone or system-audio capture and the overlay says Audio is off. Turn on audio starts it.
                     </SettingsNotice>
                 </>
             ),

@@ -110,13 +110,8 @@ const REFERENCE_SECTION_SEPARATOR = '\n\n---\n\n';
 /** A section carrying less than this is a stub, not evidence — the file is
  *  reported as omitted instead of being shown as a name plus two sentences. */
 const MIN_REFERENCE_BODY_CHARS = 200;
-/** Ceiling on the images in ONE provider payload: the current turn's own
- *  attachments plus any re-attached from earlier turns. Matches the renderer
- *  attachment cap (5) and DIRECT_ASSIST_MAX_IMAGES in ipcHandlers.ts, which
- *  bounds the current turn alone. Deliberately the only bound on how far back a
- *  screenshot is carried: ScreenshotHelper's own 5-deep queue unlinks older
- *  captures and the history window is already capped, so a third independent
- *  limit would only add a way for the three to disagree. */
+/** Automatically replay earlier images only when the current turn supplies
+ * fewer than this many. Explicit attachments have their own input limit. */
 export const DIRECT_ASSIST_MAX_DISPATCH_IMAGES = 5;
 
 const referenceSectionHeader = (fileName: string): string => `# ${fileName}\n\n`;

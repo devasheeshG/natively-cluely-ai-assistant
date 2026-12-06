@@ -151,7 +151,7 @@ describe('a resumed part that added nothing keeps the notes (pure, 2026-11-03)',
 });
 
 describe('the overlay\'s chat carries on after a resume (pure, 2026-11-03)', () => {
-    test('answers only, oldest first, without images or bookkeeping; the newest 40', () => {
+    test('answers only, oldest first, within the history budget', () => {
         const usage = [
             { type: 'chat', timestamp: 30, question: 'Second?', answer: 'B', source: 'manual_chat', imagePaths: ['/x.png'] },
             { type: 'assist', timestamp: 10, question: 'What to Answer', answer: 'A', images: [{ data: 'big' }] },
@@ -165,15 +165,15 @@ describe('the overlay\'s chat carries on after a resume (pure, 2026-11-03)', () 
         assert.equal(out[1].hasImages, true);
         assert.equal(out[2].synthetic, true);
         assert.doesNotMatch(JSON.stringify(out), /big|x\.png/);
-        const many = Array.from({ length: 55 }, (_, i) => ({ type: 'chat', timestamp: i, question: `q${i}`, answer: `a${i}` }));
+        const many = Array.from({ length: resume.RESUMED_CHAT_MAX + 15 }, (_, i) => ({ type: 'chat', timestamp: i, question: `q${i}`, answer: `a${i}` }));
         const last = resume.resumedChatFrom(many);
         assert.equal(last.length, resume.RESUMED_CHAT_MAX);
-        assert.equal(last.at(-1).answer, 'a54');
+        assert.equal(last.at(-1).answer, `a${many.length - 1}`);
         assert.deepEqual(resume.resumedChatFrom(undefined), []);
     });
     test('main sends them with the start\'s session-reset, only on a resume', () => {
         const src = fs.readFileSync(path.join(REPO, 'electron/main.ts'), 'utf8');
-        assert.match(src, /'session-reset', resumeBase \? \{ resumedChat: resumedChatFrom\(resumeBase\.usage\) \} : undefined\)/);
+        assert.match(src, /'session-reset', resumeBase \? \{ resumedChat, resumedTranscript: resumeBase\.transcript \} : undefined\)/);
     });
 });
 

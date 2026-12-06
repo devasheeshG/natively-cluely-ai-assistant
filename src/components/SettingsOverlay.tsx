@@ -905,6 +905,15 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     }, []);
 
     useEffect(() => {
+        if (window.electronAPI?.onAmbientChatChanged) {
+            const unsubscribe = window.electronAPI.onAmbientChatChanged((enabled: boolean) => {
+                setAmbientChatEnabled(enabled);
+            });
+            return () => unsubscribe();
+        }
+    }, []);
+
+    useEffect(() => {
         if (window.electronAPI?.onMeetingRetentionChanged) {
             const unsubscribe = window.electronAPI.onMeetingRetentionChanged(setMeetingRetention);
             return () => unsubscribe();
@@ -2897,7 +2906,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 </div>
                                                 )}
 
-                                                {/* Ambient AI Chat */}
+                                                {/* Ambient AI Chat remains the persisted preference for future meetings.
+                                                    Active-meeting changes live in the quick-settings dropdown. */}
                                                 <div className="flex items-center justify-between px-4 py-3">
                                                     <div className="flex items-center gap-4">
                                                         <div className="w-10 h-10 bg-bg-settings-tile rounded-lg border border-border-subtle text-text-primary flex items-center justify-center shrink-0">
@@ -2912,9 +2922,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                         checked={ambientChatEnabled}
                                                         label={t('Ambient AI Chat')}
                                                         onChange={() => {
-                                                            const newState = !ambientChatEnabled;
-                                                            setAmbientChatEnabled(newState);
-                                                            window.electronAPI?.setAmbientChatEnabled?.(newState);
+                                                            void window.electronAPI?.setAmbientChatEnabled?.(!ambientChatEnabled, true);
                                                         }}
                                                         className={ambientChatEnabled ? 'bg-accent-primary border border-transparent' : 'bg-bg-toggle-switch border border-border-muted'}
                                                     />

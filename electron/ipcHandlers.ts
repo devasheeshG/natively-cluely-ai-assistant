@@ -11,6 +11,7 @@ import { setOpenAtLogin, getOpenAtLogin } from './utils/windowsTaskbarPolicy';
 import { normalizeMeetingSurface } from './utils/meetingSurface';
 import { isDeletableScreenshotPath } from './utils/screenshotPathPolicy';
 import { openInNotepadBlockReason, resumeBlockReason } from './services/meeting/meetingResume';
+import { MAX_ATTACHMENTS } from '../src/lib/attachmentTray.mjs';
 import { micSettingsUri } from '../src/lib/micPermissionPolicy.mjs';
 import { resolveMacScreenStatus } from '../src/lib/permissionAttentionPolicy.mjs';
 import { applyPermissionsCardEvent, normalizePermissionsCardRecord } from '../src/lib/permissionsCardPolicy.mjs';
@@ -267,7 +268,7 @@ const DIRECT_ASSIST_REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const DIRECT_ASSIST_MAX_CURRENT_REQUEST_CHARS = 100_000;
 const DIRECT_ASSIST_MAX_CONTEXT_FIELD_CHARS = 200_000;
 const DIRECT_ASSIST_MAX_HISTORY_TURNS = 64;
-const DIRECT_ASSIST_MAX_IMAGES = 5;
+const DIRECT_ASSIST_MAX_IMAGES = MAX_ATTACHMENTS;
 const DIRECT_ASSIST_MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const DIRECT_ASSIST_IMAGE_MIMES: Readonly<Record<string, string>> = Object.freeze({
   '.png': 'image/png',
@@ -8528,9 +8529,8 @@ export function initializeIpcHandlers(appState: AppState): void {
     return appState.getAmbientChatEnabled();
   });
 
-  safeHandle('set-ambient-chat-enabled', async (_, enabled: boolean) => {
-    appState.setAmbientChatEnabled(enabled);
-    return { success: true };
+  safeHandle('set-ambient-chat-enabled', async (_, enabled: boolean, futureOnly = false) => {
+    return appState.setAmbientChatEnabled(enabled, futureOnly === true);
   });
 
   // Whether the running meeting captures no audio (it started with Ambient AI
@@ -9320,6 +9320,55 @@ export function initializeIpcHandlers(appState: AppState): void {
       console.warn('[direct-assist] personal context unavailable, proceeding without it:', (error as Error)?.message);
     }
 
+    const meetingIntelligence = appState.getIsMeetingActive() && isOverlaySender(appState, senderId)
+      ? appState.getIntelligenceManager()
+      : null;
+    const conversationKey = meetingIntelligence?.conversationSessionId();
+    const contextEpoch = meetingIntelligence?.getContextEpoch();
+    const history = [...(request.history ?? [])];
+    if (conversationKey) {
+      const { getConversationState } = require('./context-intelligence/question/conversation-state-store') as
+        typeof import('./context-intelligence/question/conversation-state-store');
+      const { hasOnDeviceScreenText } = require('./context-intelligence/question/on-device-screen') as
+        typeof import('./context-intelligence/question/on-device-screen');
+      const allowScreens = settings.get('providerDataScopes')?.screenshots !== false;
+      const shared = getConversationState(conversationKey)?.turns ?? [];
+      const { rankRelatedTurns } = require('./context-intelligence/question/history-render') as
+        typeof import('./context-intelligence/question/history-render');
+      const recentStart = Math.max(0, shared.length - DIRECT_ASSIST_MAX_HISTORY_TURNS / 2);
+      const older = shared.slice(0, recentStart);
+      const recalled = rankRelatedTurns(older, request.currentRequest).sort((a, b) => a - b);
+      const recentBudget = Math.max(0, DIRECT_ASSIST_MAX_HISTORY_TURNS / 2 - recalled.length);
+      const recent = [...recalled.map((index) => older[index]), ...shared.slice(-recentBudget)];
+      if (recent.length) {
+        const { appendTurn } = require('./context-intelligence/question/conversation-state') as
+          typeof import('./context-intelligence/question/conversation-state');
+        const localPairs = new Map<string, typeof history>();
+        for (let i = 0; i < history.length - 1; i++) {
+          const question = history[i];
+          const answer = history[i + 1];
+          if (question.role !== 'user' || answer.role !== 'assistant') continue;
+          const [pair] = appendTurn([], question.content.trim(), stripGistTrailer(answer.content));
+          if (!pair) continue;
+          const key = JSON.stringify([pair.q, pair.a]);
+          const matches = localPairs.get(key) ?? [];
+          matches.unshift(question);
+          localPairs.set(key, matches);
+        }
+        const sharedHistory = recent.flatMap((turn) => {
+          // Retain normalized attachments for live desktop turns that the
+          // renderer already described. Phone and resumed turns live in main.
+          const local = turn.from === 'meeting' ? undefined : localPairs.get(JSON.stringify([turn.q, turn.a]))?.pop();
+          const screen = allowScreens && turn.screen && !hasOnDeviceScreenText(turn.screen) ? turn.screen : undefined;
+          return [
+            { ...local, role: 'user' as const, content: turn.from === 'meeting' ? `[Interviewer] ${turn.q}` : local?.content ?? turn.q,
+              ...(screen && !local?.imageDescription ? { imageDescription: screen } : {}) },
+            { role: 'assistant' as const, content: turn.a },
+          ];
+        });
+        history.splice(0, history.length, ...sharedHistory);
+      }
+    }
     const directRequest: DirectAssistRequestInput = Object.freeze({
       requestId: request.requestId,
       source: request.source,
@@ -9329,7 +9378,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       manualContext: directManualContext,
       referenceFiles,
       pageContext: request.pageContext,
-      history: request.history,
+      history,
       transcript: request.transcript,
       meetingTranscript,
       imagePaths: request.imagePaths,
@@ -9418,6 +9467,22 @@ export function initializeIpcHandlers(appState: AppState): void {
           lastSequence = Math.max(lastSequence, streamEvent.sequence);
           if (streamEvent.type === 'done') {
             sendTerminal({ ...streamEvent, fullText } as DirectAssistStreamEvent);
+            if (meetingIntelligence && conversationKey && appState.getIsMeetingActive()
+              && contextEpoch === meetingIntelligence.getContextEpoch()
+              && conversationKey === meetingIntelligence.conversationSessionId() && fullText.trim()) {
+              try {
+                    const isSpokenTurn = request.source === 'stt' || (request.source === 'screenshot' && Boolean(request.transcript));
+                    const question = request.source === 'screenshot' && request.transcript ? request.transcript : request.currentRequest;
+                    if (isSpokenTurn) {
+                      meetingIntelligence.pushUsage({ type: 'assist', source: 'direct_spoken', timestamp: Date.now(), question, answer: fullText, imagePaths: request.imagePaths });
+                    } else {
+                      meetingIntelligence.logUsage('chat', question, fullText, request.imagePaths);
+                    }
+                    meetingIntelligence.recordManualTurn(fullText, question, request.imagePaths, conversationKey, isSpokenTurn ? 'meeting' : 'user');
+              } catch (error) {
+                console.warn('[direct-assist] meeting turn could not be recorded:', (error as Error)?.message);
+              }
+            }
             // ── TRANSCRIBE THIS TURN'S SCREENSHOT, AFTER the answer ─────────
             // Direct Assist deliberately has no vision pre-pass: it is one
             // dispatch with nothing in front of it, and a 6-second
@@ -9433,7 +9498,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             // answer that has already been delivered.
             // If the transcription fails, a short read is kept instead
             // (2026-11-06); the history below reads it (getBackupScreenRead).
-            if (request.imagePaths?.length) {
+            if (!conversationKey && request.imagePaths?.length) {
               void require('./services/screen/screenTranscription')
                 .transcribeScreenForMemory(request.imagePaths, request.currentRequest, { backupDescribe: 'manual_use_screen' });
             }
@@ -17951,7 +18016,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         if (imagePaths && imagePaths.length > 0) {
           if (
             !Array.isArray(imagePaths) ||
-            imagePaths.length > 5 ||
+            imagePaths.length > MAX_ATTACHMENTS ||
             imagePaths.some(
               (imagePath) => typeof imagePath !== 'string' || imagePath.trim().length === 0,
             )
@@ -18663,7 +18728,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   safeHandle('generate-custom-button', async (_, input: unknown) => {
     const { name, instruction, imagePaths, readMinutes } = (input && typeof input === 'object' ? input : {}) as { name?: unknown; instruction?: unknown; imagePaths?: unknown; readMinutes?: unknown };
     if (typeof name !== 'string' || !name.trim() || typeof instruction !== 'string') return { text: null };
-    const paths = Array.isArray(imagePaths) ? imagePaths.filter((p): p is string => typeof p === 'string').slice(0, 5) : [];
+    const paths = Array.isArray(imagePaths) ? imagePaths.filter((p): p is string => typeof p === 'string').slice(0, MAX_ATTACHMENTS) : [];
     if (paths.length) {
       // SECURITY: only images under userData, as generate-brainstorm.
       const { app } = require('electron');
@@ -22659,7 +22724,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (!fromOverlayWindow(event) || !Array.isArray(items)) return;
     try {
       PhoneMirrorService.getInstance().setAttachments(
-        items.slice(-5).map((item: any) => {
+        items.slice(-MAX_ATTACHMENTS).map((item: any) => {
           const path = typeof item?.path === 'string' ? item.path : '';
           return { path, thumb: path ? phoneThumb(path, item?.preview) : '' };
         }),
@@ -22682,7 +22747,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       PhoneMirrorService.getInstance().publishSentImages(
         id.slice(0, 80),
-        paths.filter((p): p is string => typeof p === 'string').slice(0, 5),
+        paths.filter((p): p is string => typeof p === 'string').slice(0, MAX_ATTACHMENTS),
       );
     } catch (e) {
       console.warn('[PhoneMirror] sent screenshots mirror failed:', e);
@@ -22846,7 +22911,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       // of the context (stripPriorAssistantTurns above).
       if (!phoneDocGrounded) {
         try {
-          const history = intelligenceManager.conversationHistoryBlock(context ?? '');
+          const history = intelligenceManager.conversationHistoryBlock(context ?? '', message);
           if (history) context = context?.trim() ? `${history}\n\n${context}` : history;
         } catch (historyErr: any) {
           console.warn('[PhoneMirror] conversation history not added:', historyErr?.message ?? historyErr);
@@ -23147,7 +23212,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           }
           if (phoneTrim.length > 0 && !phoneInvalid && !phoneContextChanged) {
             intelligenceManager.addAssistantMessage(full, undefined, 'phone_mirror');
-            intelligenceManager.logUsage('chat', message, full);
+            intelligenceManager.logUsage('chat', message, full, phoneImagePaths);
             // Into the conversation with its screenshots and photos (2026-11-06),
             // like a question typed on the desktop: the next question, on the
             // phone (conversationHistoryBlock, above) or the desktop (typed,

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { MAX_ATTACHMENTS } from '../../../src/lib/attachmentTray.mjs';
 
 /*
  * Previews of the screenshots an answer used, for the Meeting Notes Usage tab.
@@ -15,9 +16,9 @@ import fs from 'node:fs';
  */
 
 /** Longest edge of a preview, in pixels: readable when opened, small in the DB. */
-export const USAGE_PREVIEW_MAX_EDGE = 1280;
+export const USAGE_PREVIEW_MAX_EDGE = 2048;
 /** At most this many previews per usage entry. */
-export const USAGE_PREVIEW_MAX_IMAGES = 4;
+export const USAGE_PREVIEW_MAX_IMAGES = MAX_ATTACHMENTS;
 export const USAGE_PREVIEW_JPEG_QUALITY = 70;
 
 /**

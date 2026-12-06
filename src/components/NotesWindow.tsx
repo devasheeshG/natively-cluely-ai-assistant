@@ -950,7 +950,7 @@ const NotesWindow: React.FC<{ preview?: NotesWindowPreview }> = ({ preview }) =>
         return m;
     }, [hits, currentHit]);
     // No audio at all says so first: every other line is about audio that is on.
-    const problem = (withoutAudio ? 'Audio is off because Ambient AI Chat is on. Turn it off in Settings › General.' : null)
+    const problem = (withoutAudio ? 'Audio is off because Ambient AI Chat is on. Turn it off in the quick-settings dropdown.' : null)
         ?? Object.values(problems)[0] ?? null;
     // Ask open (Granola's): focused, or typed into through the hook. Closed, the answers wait behind "Continue chat".
     // After Stop the notepad keeps Ask (Granola's chat on a finished note), without the listening pill.

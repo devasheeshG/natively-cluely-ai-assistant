@@ -99,6 +99,15 @@ interface SessionResumedChatEntry {
   source?: string;
   synthetic?: boolean;
   hasImages?: boolean;
+  images?: string[];
+  imagePaths?: string[];
+  screenContext?: string;
+}
+interface SessionResumedTranscriptEntry {
+  speaker: string;
+  text: string;
+  timestamp: number;
+  origin?: string;
 }
 
 /** A blind notes comparison after the pick: which version was A, which was B. */
@@ -1317,7 +1326,8 @@ interface ElectronAPI {
 
   // Ambient AI Chat — when enabled, meetings run without mic/system audio capture
   getAmbientChatEnabled: () => Promise<boolean>;
-  setAmbientChatEnabled: (enabled: boolean) => Promise<{ success: boolean }>;
+  setAmbientChatEnabled: (enabled: boolean, futureOnly?: boolean) => Promise<{ success: boolean }>;
+  onAmbientChatChanged: (callback: (enabled: boolean) => void) => () => void;
   // The running meeting captures no audio (started with Ambient AI Chat on)
   getMeetingAudioCapture: () => Promise<{ withoutAudio: boolean }>;
   onMeetingAudioCapture: (callback: (data: { withoutAudio: boolean }) => void) => () => void;
@@ -2849,8 +2859,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('intelligence-error', subscription);
     };
   },
-  onSessionReset: (callback: (payload?: { resumedChat?: SessionResumedChatEntry[] }) => void) => {
-    const subscription = (_event: unknown, payload?: { resumedChat?: SessionResumedChatEntry[] }) => callback(payload && typeof payload === 'object' ? payload : undefined);
+  onSessionReset: (callback: (payload?: { resumedChat?: SessionResumedChatEntry[]; resumedTranscript?: SessionResumedTranscriptEntry[] }) => void) => {
+    const subscription = (_event: unknown, payload?: { resumedChat?: SessionResumedChatEntry[]; resumedTranscript?: SessionResumedTranscriptEntry[] }) => callback(payload && typeof payload === 'object' ? payload : undefined);
     ipcRenderer.on('session-reset', subscription);
     return () => {
       ipcRenderer.removeListener('session-reset', subscription);
@@ -3668,7 +3678,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Ambient AI Chat — when enabled, meetings run without mic/system audio capture
   getAmbientChatEnabled: () => ipcRenderer.invoke('get-ambient-chat-enabled'),
-  setAmbientChatEnabled: (enabled: boolean) => ipcRenderer.invoke('set-ambient-chat-enabled', enabled),
+  setAmbientChatEnabled: (enabled: boolean, futureOnly?: boolean) => ipcRenderer.invoke('set-ambient-chat-enabled', enabled, futureOnly === true),
+  onAmbientChatChanged: (callback: (enabled: boolean) => void) => {
+    const subscription = (_: any, enabled: boolean) => callback(enabled);
+    ipcRenderer.on('ambient-chat-changed', subscription);
+    return () => {
+      ipcRenderer.removeListener('ambient-chat-changed', subscription);
+    };
+  },
   // The running meeting captures no audio (started with Ambient AI Chat on)
   getMeetingAudioCapture: () => ipcRenderer.invoke('meeting:get-audio-capture'),
   onMeetingAudioCapture: (callback: (data: { withoutAudio: boolean }) => void) => {

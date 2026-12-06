@@ -8,6 +8,7 @@ import util from "util"
 import sharp, { type OverlayOptions } from "sharp"
 import { exec as execShell } from "child_process"
 import { FORMULA_IMAGE_PREFIX } from "./services/formulaScreenshotHandoff"
+import { MAX_ATTACHMENTS } from "../src/lib/attachmentTray.mjs"
 import { isDeletableScreenshotPath } from "./utils/screenshotPathPolicy"
 
 // Module-level: promisified shell exec created once per process lifetime.
@@ -481,7 +482,7 @@ export async function captureWindowThumbnail(titles: string[], maxEdge: number =
 export class ScreenshotHelper {
   private screenshotQueue: string[] = []
   private extraScreenshotQueue: string[] = []
-  private readonly MAX_SCREENSHOTS = 5
+  private readonly MAX_SCREENSHOTS = MAX_ATTACHMENTS
   // The extension's formula images (#645), one list per capture, kept apart
   // from the queues so they never push out the user's own screenshots.
   private formulaImageCaptures: string[][] = []

@@ -21,6 +21,7 @@ import * as crypto from "crypto"
 import path from "path"
 import fs from "fs"
 import os from "os"
+import { MAX_ATTACHMENTS } from '../src/lib/attachmentTray.mjs';
 import { windowsMicBlocker, windowsMicPage } from '../src/lib/micPermissionPolicy.mjs'
 import { SystemAudioHealthClassifier, peakToPeakInt16LE } from "./audio/systemAudioHealthClassifier.mjs"
 import { classifySttError } from "./audio/sttErrorClassifier.mjs"
@@ -1516,7 +1517,7 @@ import { NativeOomTrace } from './utils/NativeOomTrace'
 import { setStealthHookAvailabilityProvider, setNoActivateClickDelivery } from './utils/windowsFocusPolicy'
 import { hasLiveRenderer } from './utils/rendererLiveness'
 import { DEFAULT_MEETING_SURFACE, planMeetingStart, planMeetingResume, planNotesClosed, type MeetingSurface } from './utils/meetingSurface'
-import { resumeMetadata, resumedChatFrom, type ResumeBase } from './services/meeting/meetingResume'
+import { resumeMetadata, resumedChatFrom, type ResumeBase, type ResumedChatEntry } from './services/meeting/meetingResume'
 import { isDefaultMeetingTitle } from './MeetingPersistence'
 import {
   shouldPromoteToRegularAtStartup,
@@ -1766,6 +1767,7 @@ export class AppState {
   // contextDebugLevel at 'verbose' forever — exactly the flattening of the
   // user's Intelligence-settings choice this exists to prevent.
   private _ambientChatEnabled: boolean = false;
+  private _ambientChatFailedTeardown: { system: SystemAudioCapture | null; mic: MicrophoneCapture | null } | null = null;
   /**
    * The running meeting started without audio capture because Ambient AI Chat
    * was on, and nothing has started a capture since. Per meeting: the setting
@@ -6585,31 +6587,21 @@ export class AppState {
    * genuinely needs to apply the latest provider config, so it awaits the
    * in-flight reconfigure and then runs its own against fresh state.
    */
-  private _sttReconfigureChain: Promise<void> = Promise.resolve();
 
   /**
    * Reconfigure STT provider mid-session (called from IPC when user changes provider)
    * Destroys existing STT instances and recreates them with the new provider.
    *
-   * Concurrency: serialized via `_sttReconfigureChain`. Concurrent callers are
+   * Concurrency: serialized with meeting audio changes. Concurrent callers are
    * queued and run one-at-a-time, so the native captures are never torn down /
    * rebuilt in parallel. A throw in one queued reconfigure must not break the
    * chain for the next caller, so the chain link swallows the error here and
    * re-throws to THIS caller only.
    */
   public async reconfigureSttProvider(): Promise<void> {
-    const run = this._sttReconfigureChain.then(
-      () => this._doReconfigureSttProvider(),
-      // Previous link rejected — its error already surfaced to its own caller.
-      // Don't let it poison this link; proceed with our reconfigure.
-      () => this._doReconfigureSttProvider(),
-    );
-    // Keep the chain alive regardless of this run's outcome so a failure never
-    // wedges all future reconfigures.
-    this._sttReconfigureChain = run.then(
-      (): void => undefined,
-      (): void => undefined,
-    );
+    const reconfigure = () => this._doReconfigureSttProvider();
+    const run = this._inputSwitchChain.then(reconfigure, reconfigure);
+    this._inputSwitchChain = run.catch(() => undefined);
     return run;
   }
 
@@ -6631,7 +6623,7 @@ export class AppState {
     // can land. What is built after such a wait belongs to the meeting this
     // rebuild began in, and to no other: see the checks around the setup.
     const rebuildGeneration = this._meetingGeneration;
-    const isRebuildMeeting = () => this.isMeetingActive && this._meetingGeneration === rebuildGeneration;
+    const isRebuildMeeting = () => this.isMeetingActive && !this._meetingWithoutAudio && this._meetingGeneration === rebuildGeneration;
 
     // RC-01 fix: pause audio captures FIRST so their EventEmitter queues drain
     // before we null-out the STT instances. Without this, buffered 'data' events
@@ -6716,8 +6708,8 @@ export class AppState {
    * its own). Nothing here was started, so this is the same destroy the
    * meeting start-up runs on what it built for a meeting that was cancelled.
    */
-  private releaseOrphanedRebuild(): void {
-    console.warn('[Main] Reconfigure STT: the meeting ended during the rebuild; releasing what was built.');
+  private releaseOrphanedRebuild(reason = 'the meeting ended during the rebuild'): void {
+    console.warn(`[Main] Reconfigure STT: ${reason}; releasing what was built.`);
     (this.systemAudioCapture as any)?.__disarmStuckWatchdog?.();
     (this.microphoneCapture as any)?.__disarmStuckWatchdog?.();
     const dyingSystemCapture = this.systemAudioCapture;
@@ -7945,7 +7937,7 @@ export class AppState {
     try {
       this.microphoneCapture?.start();
       this.googleSTT_User?.start();
-      started.mic = true;
+      started.mic = this.microphoneCapture !== null;
     } catch (err) {
       console.error(`[Main] ${context}: mic channel failed to start:`, err);
       this.sendAudioCaptureFailed({
@@ -7961,7 +7953,7 @@ export class AppState {
     try {
       this.systemAudioCapture?.start();
       this.googleSTT?.start();
-      started.system = true;
+      started.system = this.systemAudioCapture !== null;
     } catch (err) {
       console.error(`[Main] ${context}: system channel failed to start:`, err);
       this.sendAudioCaptureFailed({
@@ -7982,6 +7974,48 @@ export class AppState {
       this.setMeetingWithoutAudio(false);
     }
     return started;
+  }
+
+  private resumedChatImageDir: string | null = null;
+
+  /** Materialize the previews for Direct Assist's existing image-path boundary. */
+  private async materializeResumedChatImages(entries: ResumedChatEntry[]): Promise<ResumedChatEntry[]> {
+    const { hasOnDeviceScreenText } = require('./context-intelligence/question/on-device-screen') as
+      typeof import('./context-intelligence/question/on-device-screen');
+    const settings = SettingsManager.getInstance();
+    if (settings.getScreenUnderstandingMode() === 'private_vision'
+      || settings.get('providerDataScopes')?.screenshots === false) return entries;
+    let remaining = MAX_ATTACHMENTS;
+    const result = [...entries];
+    try {
+      for (let index = entries.length - 1; index >= 0 && remaining > 0; index--) {
+        const entry = entries[index];
+        if (entry.synthetic || hasOnDeviceScreenText(entry.screenContext)) continue;
+        const imagePaths: string[] = [];
+        for (const preview of (entry.images ?? []).slice(0, remaining)) {
+          const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(preview);
+          if (!match || match[2].length > 2_000_000) continue;
+          this.resumedChatImageDir ??= await fs.promises.mkdtemp(path.join(app.getPath('userData'), 'resume-chat-'));
+          const ext = match[1] === 'jpeg' ? 'jpg' : match[1];
+          const imagePath = path.join(this.resumedChatImageDir, `${index}-${imagePaths.length}.${ext}`);
+          await fs.promises.writeFile(imagePath, Buffer.from(match[2], 'base64'), { flag: 'wx', mode: 0o600 });
+          imagePaths.push(imagePath);
+          remaining--;
+        }
+        if (imagePaths.length) result[index] = { ...entry, imagePaths };
+      }
+    } catch (error) {
+      console.warn('[Main] Could not restore resumed screenshot files:', (error as Error)?.message);
+    }
+    return result;
+  }
+
+  public clearResumedChatImages(): void {
+    if (!this.resumedChatImageDir) return;
+    const dir = this.resumedChatImageDir;
+    this.resumedChatImageDir = null;
+    try { fs.rmSync(dir, { recursive: true, force: true }); }
+    catch (error) { console.warn('[Main] Could not remove resumed screenshot files:', (error as Error)?.message); }
   }
 
   /**
@@ -8121,6 +8155,10 @@ export class AppState {
       }
     }
 
+    const resumedChat = resumeBase
+      ? await this.materializeResumedChatImages(resumedChatFrom(resumeBase.usage))
+      : [];
+
     // Reset overlay position BEFORE the switch so the new meeting starts in
     // a predictable centered position regardless of where the previous
     // session left it. (Moved up from below so setWindowMode('overlay') reads
@@ -8242,7 +8280,43 @@ export class AppState {
     // Every meeting gets its own conversation history, whether or not a mode
     // is active (the dynamic-action session id below exists only WITH a mode,
     // and without one every meeting shared one history — 2026-09-24).
-    this.intelligenceManager.beginMeetingConversation(`conv_${crypto.randomUUID()}`);
+    const meetingConversationId = `conv_${resumeBase?.meetingId ?? crypto.randomUUID()}`;
+    this.intelligenceManager.beginMeetingConversation(meetingConversationId);
+    if (resumedChat.length > 0) {
+      try {
+        const { recordAnswerSummary } = require('./context-intelligence/question/conversation-state-store') as typeof import('./context-intelligence/question/conversation-state-store');
+        const conversationKey = this.intelligenceManager.conversationSessionId();
+        for (const entry of resumedChat) {
+          if (!entry.question || !entry.answer || entry.synthetic) continue;
+          recordAnswerSummary(
+            conversationKey,
+            entry.answer,
+            entry.screenContext,
+            entry.question,
+            { anchor: true, ...(entry.type === 'assist' && entry.source === 'direct_spoken' ? { from: 'meeting' as const } : {}) },
+          );
+        }
+      } catch (error) {
+        console.warn('[Main] Could not restore resumed chat context:', (error as Error)?.message);
+      }
+      try {
+        PhoneMirrorService.getInstance().restoreMeetingChat(resumedChat.map((entry) => ({
+          question: entry.question,
+          answer: entry.answer,
+          timestamp: entry.timestamp,
+          ...(entry.images ? { images: entry.images } : {}),
+        })));
+      } catch (error) {
+        console.warn('[Main] Could not restore companion chat history:', (error as Error)?.message);
+      }
+    }
+    if (resumeBase?.transcript?.length) {
+      try {
+        PhoneMirrorService.getInstance().restoreMeetingTranscript(resumeBase.transcript);
+      } catch (error) {
+        console.warn('[Main] Could not restore companion transcript history:', (error as Error)?.message);
+      }
+    }
 
     // Phase 3 — bind dynamic action engine to this meeting + active mode.
     // Action store is per-(sessionId, modeId), so a fresh sessionId here gives
@@ -8287,7 +8361,7 @@ export class AppState {
     // Emit session reset to clear UI state immediately. A resume hands the
     // overlay the saved meeting's answers, so its chat carries on where it
     // stopped (meetingResume.resumedChatFrom; renderer src/lib/resumedChat.mjs).
-    this.sendToWindow(this.getWindowHelper().getOverlayWindow(), 'session-reset', resumeBase ? { resumedChat: resumedChatFrom(resumeBase.usage) } : undefined);
+    this.sendToWindow(this.getWindowHelper().getOverlayWindow(), 'session-reset', resumeBase ? { resumedChat, resumedTranscript: resumeBase.transcript } : undefined);
     this.sendToWindow(this.getWindowHelper().getLauncherWindow(), 'session-reset');
 
     // LOCAL-MODEL WARMUP: if the active model is a local Ollama model, warm + pin
@@ -8737,6 +8811,8 @@ export class AppState {
       // The init body may reject with the `audio_init_aborted` sentinel on abort — expected.
     }
     this._audioInitPromise = null;
+    await this._inputSwitchChain;
+    this.clearResumedChatImages();
     // The await (the only yield point before `_pendingTeardown` is assigned) is done;
     // the remaining teardown runs synchronously, so re-entry is no longer possible here
     // and the `_pendingTeardown`-based guard above takes over once it's set.
@@ -8771,6 +8847,8 @@ export class AppState {
     // we do NOT await it here — endMeeting still returns instantly.
     const dyingSystemCapture = this.systemAudioCapture;
     const dyingMicrophoneCapture = this.microphoneCapture;
+    const failedAmbientTeardown = this._ambientChatFailedTeardown;
+    this._ambientChatFailedTeardown = null;
     this.systemAudioCapture = null;
     this.microphoneCapture = null;
     const captureTeardownPromise = Promise.all([
@@ -8779,6 +8857,12 @@ export class AppState {
       }),
       Promise.resolve(dyingMicrophoneCapture?.destroy()).catch((e) => {
         console.error('[Main] Microphone capture teardown failed:', e);
+      }),
+      Promise.resolve(failedAmbientTeardown?.system?.destroy()).catch((e) => {
+        console.error('[Main] Failed Ambient Chat system capture teardown retry failed:', e);
+      }),
+      Promise.resolve(failedAmbientTeardown?.mic?.destroy()).catch((e) => {
+        console.error('[Main] Failed Ambient Chat microphone capture teardown retry failed:', e);
       }),
     ]).then(() => {});
 
@@ -9322,6 +9406,7 @@ export class AppState {
         return false;
       }
       await this.reconfigureAudio(deviceId, this._lastRequestedOutputDeviceId);
+      this._meetingAudioRequest = { inputDeviceId: deviceId, outputDeviceId: this._lastRequestedOutputDeviceId };
       return true;
     };
     const next = this._inputSwitchChain.then(run, run);
@@ -10028,7 +10113,7 @@ export class AppState {
   public async attachImageToMeeting(imagePath: string): Promise<boolean> {
     const delivered = await this.sendAttachedImage(imagePath, { quiet: true })
     this.phoneImages.push({ path: imagePath, at: Date.now(), used: false })
-    if (this.phoneImages.length > 5) this.phoneImages = this.phoneImages.slice(-5)
+    if (this.phoneImages.length > MAX_ATTACHMENTS) this.phoneImages = this.phoneImages.slice(-MAX_ATTACHMENTS)
     return delivered
   }
 
@@ -10710,50 +10795,88 @@ export class AppState {
     if (this._meetingWithoutAudio === withoutAudio) return;
     this._meetingWithoutAudio = withoutAudio;
     this.sendToMeetingSurfaces('meeting-audio-capture', { withoutAudio });
+    this.sendToWindow(this.settingsWindowHelper.getSettingsWindow(), 'meeting-audio-capture', { withoutAudio });
   }
 
-  public setAmbientChatEnabled(enabled: boolean): void {
-    this._ambientChatEnabled = enabled;
-    SettingsManager.getInstance().set('ambientChatEnabled', enabled);
-    console.log(`[AppState] ambientChatEnabled set to ${enabled}`);
-    if (!enabled) void this.startAudioForMeetingWithoutAudio();
+  public setAmbientChatEnabled(enabled: boolean, futureOnly = false): Promise<{ success: boolean }> {
+    const generation = this._meetingGeneration;
+    const run = async (): Promise<{ success: boolean }> => {
+      await this._audioInitPromise;
+      const settings = SettingsManager.getInstance();
+      const previous = this._ambientChatEnabled;
+      if (!settings.set('ambientChatEnabled', enabled)) return { success: false };
+      this._ambientChatEnabled = enabled;
+      try {
+        if (!futureOnly && this.isMeetingActive && generation === this._meetingGeneration) {
+          if (enabled) {
+            await this.stopAudioForMeetingWithAmbientChat();
+          } else {
+            await this.startAudioForMeetingWithoutAudio();
+          }
+        }
+      } catch (error) {
+        if (settings.set('ambientChatEnabled', previous)) this._ambientChatEnabled = previous;
+        console.error('[Main] Ambient AI Chat transition failed:', error);
+        return { success: false };
+      } finally {
+        this.sendToSettingsSurfaces('ambient-chat-changed', this._ambientChatEnabled);
+      }
+      return { success: true };
+    };
+    const next = this._inputSwitchChain.then(run, run);
+    this._inputSwitchChain = next.then(() => undefined, () => undefined);
+    return next;
   }
 
   /**
    * Ambient AI Chat turned off during a meeting that started with it on (the
-   * overlay's "Turn on mic"): give the meeting the capture its start skipped,
+   * overlay's "Turn on audio"): give the meeting the capture its start skipped,
    * on the devices the meeting asked for, as the meeting start would. Queued
    * behind any mic switch so a double click cannot build the pipeline twice.
    * startCaptureChannels clears _meetingWithoutAudio, which drops the overlay's
-   * "Mic is off" banner.
-   * ponytail: desktop-call speaker labels stay off for the rest of this meeting
-   * (startDesktopCallSpeakers runs only at meeting start); they return next meeting.
+   * "Audio is off" banner.
+   * Desktop-call speaker labels and mute tracking are restored after the
+   * capture channels come back, using the same meeting generation.
    */
-  private startAudioForMeetingWithoutAudio(): Promise<unknown> {
-    const run = async (): Promise<void> => {
-      if (!this.isMeetingActive || !this._meetingWithoutAudio) return;
-      const generation = this._meetingGeneration;
-      const current = () => generation === this._meetingGeneration && this.isMeetingActive && this._meetingWithoutAudio;
-      if (!(await ensureMacMicrophoneAccess('ambient chat off'))) {
-        this.sendAudioCaptureFailed({
-          channel: 'mic',
-          message: formatPermissionMessage('mic-denied'),
-          titleKey: permissionTitleKey('mic-denied'),
-          attempt: 0,
-          maxAttempts: 0,
-          terminal: true,
-          stuck: false,
-        });
-        return;
+  private async startAudioForMeetingWithoutAudio(): Promise<void> {
+    if (!this.isMeetingActive || !this._meetingWithoutAudio) return;
+    const generation = this._meetingGeneration;
+    const current = () => generation === this._meetingGeneration && this.isMeetingActive && this._meetingWithoutAudio;
+    if (!(await ensureMacMicrophoneAccess('ambient chat off'))) {
+      const message = formatPermissionMessage('mic-denied');
+      this.sendAudioCaptureFailed({
+        channel: 'mic',
+        message,
+        titleKey: permissionTitleKey('mic-denied'),
+        attempt: 0,
+        maxAttempts: 0,
+        terminal: true,
+        stuck: false,
+      });
+      throw new Error(message);
+    }
+    if (!current()) return;
+    console.log('[Main] Ambient AI Chat turned off mid-meeting — starting mic/system audio capture.');
+    // ponytail: the speech engines pre-warmed at launch are reused and keep
+    // the voice labels last applied to them (applyVoiceLabels runs only at
+    // meeting start); a Settings › Audio label change since launch waits for
+    // the next meeting.
+    // setupSystemAudioPipeline alone opens the system defaults; build the
+    // captures on the meeting's devices first (as reconfigureSttProvider does).
+    try {
+      if (this._ambientChatFailedTeardown) {
+        const failed = this._ambientChatFailedTeardown;
+        try {
+          await Promise.all([
+            Promise.resolve(failed.system?.destroy()),
+            Promise.resolve(failed.mic?.destroy()),
+          ]);
+          this._ambientChatFailedTeardown = null;
+        } catch (error) {
+          this._ambientChatFailedTeardown = failed;
+          throw error;
+        }
       }
-      if (!current()) return;
-      console.log('[Main] Ambient AI Chat turned off mid-meeting — starting mic/system audio capture.');
-      // ponytail: the speech engines pre-warmed at launch are reused and keep
-      // the voice labels last applied to them (applyVoiceLabels runs only at
-      // meeting start); a Settings › Audio label change since launch waits for
-      // the next meeting.
-      // setupSystemAudioPipeline alone opens the system defaults; build the
-      // captures on the meeting's devices first (as reconfigureSttProvider does).
       const meetingAudio = this._meetingAudioRequest;
       if (meetingAudio && !this.systemAudioCapture && !this.microphoneCapture) {
         await this.reconfigureAudio(
@@ -10764,15 +10887,128 @@ export class AppState {
       }
       if (current()) await this.setupSystemAudioPipeline();
       if (current()) {
-        this.startCaptureChannels('ambientChatOff');
+        const channelsStarted = this.startCaptureChannels('ambientChatOff');
+        if (!channelsStarted.mic && !channelsStarted.system) {
+          throw new Error('Neither microphone nor system audio could start.');
+        }
+        if (this.isMeetingActive && !this._meetingWithoutAudio) {
+          this.startDefaultOutputWatcher();
+          this.startSckReprobeWatcher();
+          this.startDefaultInputWatcher();
+          this.startOutputRouteMismatchWatcher();
+          this.startDesktopCallSpeakers(this.intelligenceManager.liveMeetingMetadata(), generation);
+          this.meetingAutoStop.start({ ambientChat: false, undetectable: this.isUndetectable });
+          try {
+            const { CredentialsManager } = require('./services/CredentialsManager');
+            const provider = CredentialsManager.getInstance().getSttProvider();
+            if (provider !== 'none' && !LOCAL_STT_PROVIDERS.has(provider)) this.sttGap.startMeeting();
+            else this.sttGap.endMeeting();
+          } catch { /* gap recovery is optional */ }
+        }
       } else if (!this.isMeetingActive) {
         // Stop landed during the setup: release what it built for nobody.
         this.releaseOrphanedRebuild();
       }
-    };
-    const next = this._inputSwitchChain.then(run, run);
-    this._inputSwitchChain = next.catch((err) => console.error('[Main] Starting audio after Ambient AI Chat off failed:', err));
-    return this._inputSwitchChain;
+    } catch (error) {
+      // A permission or native setup failure leaves the meeting in Ambient
+      // mode. Tear down anything that was opened before the failure so a
+      // retry cannot inherit a partial capture or stale STT client.
+      if (generation === this._meetingGeneration && this.isMeetingActive) this.setMeetingWithoutAudio(true);
+      this.releaseOrphanedRebuild('Ambient Chat capture setup failed');
+      await this._pendingTeardown;
+      throw error;
+    }
+  }
+
+  /**
+   * Turn Ambient AI Chat on for the current meeting. The meeting remains
+   * active, but both capture channels and their STT providers are retired.
+   * The fields are nulled before the async native teardown so late callbacks
+   * cannot feed a pipeline that the user has already turned off.
+   */
+  private async stopAudioForMeetingWithAmbientChat(): Promise<void> {
+    if (!this.isMeetingActive || this._meetingWithoutAudio) return;
+    const generation = this._meetingGeneration;
+    const current = () => generation === this._meetingGeneration && this.isMeetingActive;
+
+    if (this._audioInitPromise) {
+      try { await this._audioInitPromise; } catch { /* init failure is already surfaced */ }
+    }
+    if (!current()) return;
+
+    this.stopDefaultOutputWatcher();
+    this.stopSckReprobeWatcher();
+    this.stopDefaultInputWatcher();
+    this.stopOutputRouteMismatchWatcher();
+    this.stopDesktopCallSpeakers();
+
+    const dyingSystemCapture = this.systemAudioCapture;
+    const dyingMicrophoneCapture = this.microphoneCapture;
+    this.systemAudioCapture = null;
+    this.microphoneCapture = null;
+    (dyingSystemCapture as any)?.__disarmStuckWatchdog?.();
+    (dyingMicrophoneCapture as any)?.__disarmStuckWatchdog?.();
+
+    // Flush any provider-side partial before stopping the sockets. The meeting
+    // remains active, so trailing finals are still accepted into the same
+    // IntelligenceManager session during this bounded drain window.
+    this.googleSTT?.finalize?.();
+    this.googleSTT_User?.finalize?.();
+    for (const stt of [this.googleSTT, this.googleSTT_User]) {
+      if (stt instanceof NativelyProSTT) stt.finish();
+    }
+    const standInDrain = Promise.all([
+      this._sttFailover.system?.drain(),
+      this._sttFailover.mic?.drain(),
+    ]).then((): void => undefined, (): void => undefined);
+
+    // Mark the effective meeting state before the native awaits so every
+    // renderer reflects the user's action immediately. The transition remains
+    // serialized by _inputSwitchChain, so a rapid second toggle waits for the
+    // handles below to be released before rebuilding them.
+    this.setMeetingWithoutAudio(true);
+    this.meetingAutoStop.start({ ambientChat: true, undetectable: this.isUndetectable });
+    this.sttGap.endMeeting();
+
+    const teardownErrors: unknown[] = [];
+    await Promise.all([
+      Promise.resolve(dyingSystemCapture?.destroy()).catch((err) => {
+        console.warn('[Main] Ambient AI Chat: system capture teardown failed:', err);
+        teardownErrors.push(err);
+      }),
+      Promise.resolve(dyingMicrophoneCapture?.destroy()).catch((err) => {
+        console.warn('[Main] Ambient AI Chat: microphone capture teardown failed:', err);
+        teardownErrors.push(err);
+      }),
+      standInDrain,
+    ]);
+
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const restStts = [this.googleSTT, this.googleSTT_User]
+      .filter((stt): stt is RestSTT | NativelyProSTT => stt instanceof RestSTT || stt instanceof NativelyProSTT);
+    for (const deadline = Date.now() + 5_000; Date.now() < deadline && restStts.some((stt) => stt.hasPendingWork());) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+
+    if (this.googleSTT) {
+      try { this.googleSTT.stop(); this.googleSTT.removeAllListeners(); } catch (err) {
+        console.warn('[Main] Ambient AI Chat: interviewer STT teardown failed:', err);
+      }
+      this.googleSTT = null;
+    }
+    if (this.googleSTT_User) {
+      try { this.googleSTT_User.stop(); this.googleSTT_User.removeAllListeners(); } catch (err) {
+        console.warn('[Main] Ambient AI Chat: microphone STT teardown failed:', err);
+      }
+      this.googleSTT_User = null;
+    }
+
+    if (teardownErrors.length > 0) {
+      this._ambientChatFailedTeardown = { system: dyingSystemCapture, mic: dyingMicrophoneCapture };
+      throw new Error('Ambient Chat could not release every audio capture channel.');
+    }
+
+    console.log('[Main] Ambient AI Chat turned on mid-meeting — mic/system capture and STT stopped.');
   }
 
   public getStealthShortcutGuardEnabled(): boolean {
@@ -13117,6 +13353,7 @@ if (process.env.THINKING_MATRIX === '1') {
     // (F-111, live-reproduced in scripts/audit/F-111-repro.mjs).
     try {
       appState.getScreenshotHelper()?.clearQueues();
+      appState.clearResumedChatImages();
       console.log('[Main] Screenshot queues cleared on quit');
     } catch (e) {
       console.error('[Main] Failed to clear screenshot queues on quit:', e);

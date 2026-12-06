@@ -2505,8 +2505,8 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             }
             if (m.images) {
               var images = validThumbs(m.images);
-              if (images.length) entries.push({ key: m.id, t: t, kind: 'shots', images: images });
-              return;
+              if (images.length) entries.push({ key: m.id + ':images', t: t, kind: 'shots', images: images });
+              if (!m.content) return;
             }
             entries.push({ key: m.id, t: t, kind: m.role === 'user' ? 'user' : 'assistant', role: m.role, content: m.content || '', label: m.label || '', html: m.html, gist: m.gist });
           });
@@ -2976,15 +2976,16 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         function onTranscript(ev) {
           var text = String(ev.text || '').trim();
           if (!text) return;
+          var speaker = ev.speaker === 'user' ? 'Me' : 'Interviewer';
           var ts = typeof ev.ts === 'number' ? ev.ts : Date.now();
           markSpeaking();
           if (!ev.final) {
-            txLive = { text: text, ts: ts };
+            txLive = { text: text, ts: ts, speaker: speaker };
           } else {
             var last = txFinals[txFinals.length - 1];
             var norm = txNorm(text);
             // A final can arrive twice (provider re-sends); keep one.
-            if (!(last && norm && txNorm(last.text) === norm)) txFinals.push({ text: text, ts: ts });
+            if (!(last && last.speaker === speaker && norm && txNorm(last.text) === norm)) txFinals.push({ text: text, ts: ts, speaker: speaker });
             if (txFinals.length > 240) txFinals.splice(0, txFinals.length - 200);
             // One speaker: a final ends the utterance in progress.
             txLive = null;
@@ -2992,8 +2993,11 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           renderTranscript();
         }
         function onTranscriptHistory(ev) {
-          txFinals = (ev.segments || []).map(function (s) { return { text: String(s.text || ''), ts: s.ts }; });
-          txLive = ev.partial ? { text: String(ev.partial.text || ''), ts: ev.partial.ts } : null;
+          function replay(s) {
+            return { text: String(s.text || ''), ts: s.ts, speaker: s.speaker === 'user' ? 'Me' : 'Interviewer' };
+          }
+          txFinals = (ev.segments || []).map(replay);
+          txLive = ev.partial ? replay(ev.partial) : null;
           meetingActive = !!ev.meetingActive;
           meetingEnded = !meetingActive && !!ev.meetingEnded;
           rebuildTranscript();
@@ -3093,7 +3097,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         function lineEl(seg) {
           var p = el('p', 'tl');
           var time = el('span', 'tl-time', fmtTime(seg.ts));
-          p.append(time, document.createTextNode(seg.text));
+          p.append(time, document.createTextNode(seg.speaker + ': ' + seg.text));
           return p;
         }
         function rebuildTranscript() {
@@ -3121,7 +3125,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
               txLiveEl = el('p', 'tl is-live');
               txLines.append(txLiveEl);
             }
-            txLiveEl.textContent = txLive.text;
+            txLiveEl.textContent = txLive.speaker + ': ' + txLive.text;
           } else if (txLiveEl) {
             txLiveEl.remove();
             txLiveEl = null;
@@ -3672,8 +3676,8 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           copyText(parts.join(NL + NL)).then(function (ok) { showToast(ok ? 'Conversation copied' : 'Copy blocked by the browser', !ok); });
         }
         function copyTranscript() {
-          var lines = txFinals.map(function (s) { return s.text; });
-          if (txLive) lines.push(txLive.text);
+          var lines = txFinals.map(function (s) { return s.speaker + ': ' + s.text; });
+          if (txLive) lines.push(txLive.speaker + ': ' + txLive.text);
           if (!lines.length) { showToast('No transcript yet', true); return; }
           copyText(lines.join(NL)).then(function (ok) { showToast(ok ? 'Transcript copied' : 'Copy blocked by the browser', !ok); });
         }

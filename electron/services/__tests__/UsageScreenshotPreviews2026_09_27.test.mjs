@@ -72,6 +72,11 @@ describe('usage metadata', () => {
         assert.deepEqual(decodeUsageMetadata(both), { items: ['q1'], images: [img] });
     });
 
+    test('screen evidence and typed turn provenance survive a database round trip', () => {
+        const metadata = { source: 'manual_chat', synthetic: true, screenContext: 'The image shows ticket ABC-123.' };
+        assert.deepEqual(decodeUsageMetadata(encodeUsageMetadata(metadata)), metadata);
+    });
+
     test('anything that is not an image data URL is never stored or returned', () => {
         assert.equal(encodeUsageMetadata({ type: 'chat', images: ['/Users/me/shot.png', 'javascript:alert(1)'] }), null);
         assert.deepEqual(decodeUsageMetadata(JSON.stringify({ images: ['file:///etc/passwd', img] })), { images: [img] });
@@ -115,5 +120,13 @@ describe('SessionTracker usage entries', () => {
         const [entry] = session.getFullUsage();
         assert.equal(entry.images, undefined);
         assert.equal('imagePaths' in entry, false);
+    });
+
+    test('the meeting save can wait for a preview generated immediately before Stop', async () => {
+        const file = await screenshot('fast-stop.png', 400, 300);
+        const session = new SessionTracker();
+        session.logUsage('chat', 'Look here', 'A preview answer', [file]);
+        await session.waitForUsagePreviews();
+        assert.match(session.getPersistableUsage()[0].images[0], /^data:image\/jpeg;base64,/);
     });
 });

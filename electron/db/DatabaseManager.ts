@@ -72,6 +72,9 @@ export interface Meeting {
         items?: string[];
         /** JPEG data-URL previews of the screenshots the answer used (usagePreviews.ts). */
         images?: string[];
+        source?: string;
+        synthetic?: boolean;
+        screenContext?: string;
     }>;
     calendarEventId?: string;
     /**
@@ -4779,15 +4782,14 @@ export class DatabaseManager {
 
         const usage = usageRows.map(row => {
             // For 'followup_questions' the answer is usually null and `items` holds the questions.
-            const { items, images } = decodeUsageMetadata(row.metadata_json);
+            const { items, ...usageMetadata } = decodeUsageMetadata(row.metadata_json);
             return {
                 type: row.type,
                 timestamp: row.timestamp,
                 question: row.user_query,
                 answer: row.ai_response,
                 items,
-                // Previews of the screenshots the answer used (usagePreviews.ts).
-                ...(images ? { images } : {}),
+                ...usageMetadata,
             };
         });
 

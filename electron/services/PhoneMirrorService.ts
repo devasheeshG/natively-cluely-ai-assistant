@@ -5,6 +5,7 @@ import os from 'os';
 import QRCode from 'qrcode';
 import { URL } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
+import { MAX_ATTACHMENTS } from '../../src/lib/attachmentTray.mjs';
 import { SettingsManager } from './SettingsManager';
 import { CredentialsManager } from './CredentialsManager';
 import { PHONE_MIRROR_HTML } from './phoneMirrorClient';
@@ -169,14 +170,13 @@ export type PhoneAnswerRenderer = (markdown: string, opts?: { streaming?: boolea
 
 const DEFAULT_PORT = 4123;
 const PORT_PROBE_RANGE = 12;
-const HISTORY_LIMIT = 40;
+const HISTORY_LIMIT = 800;
 // Live transcript kept for a phone that joins mid-meeting. Bounded by both
 // segment count and characters so a long meeting stays flat in memory.
-const TRANSCRIPT_SEGMENT_LIMIT = 80;
-const TRANSCRIPT_CHAR_LIMIT = 12_000;
-// Speakers the phone shows. Matches the overlay's rolling bar, which shows the
-// interviewer (system audio) only; the user's own mic never leaves the desktop.
-const PHONE_TRANSCRIPT_SPEAKERS = new Set(['interviewer']);
+const TRANSCRIPT_SEGMENT_LIMIT = 400;
+const TRANSCRIPT_CHAR_LIMIT = 60_000;
+// Keep the two spoken channels separate from typed chat in the paired phone feed.
+const PHONE_TRANSCRIPT_SPEAKERS = new Set(['interviewer', 'user']);
 // Phone image uploads: the page downscales to 2048 px JPEG (~0.3-1.5 MB), so
 // this cap only has to stop abuse, not fit an original 48 MP photo.
 const PHONE_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
@@ -186,7 +186,7 @@ const PHONE_IMAGE_HANDLER_TIMEOUT_MS = 20_000;
 // the backstop. The overlay keeps its last 5, so does the phone's tray.
 export const PHONE_THUMB_MAX_CHARS = 400_000;
 const PHONE_THUMB_DATA_URL = /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/;
-const PHONE_TRAY_LIMIT = 5;
+const PHONE_TRAY_LIMIT = MAX_ATTACHMENTS;
 // Screenshots remembered by path, so a sent question can name them by path.
 const PHONE_SHOTS_REMEMBERED = 24;
 // Sent screenshots replayed to a phone that (re)connects: older ones leave the
@@ -706,6 +706,57 @@ export class PhoneMirrorService {
     this.broadcast({ type: 'meeting', active, reset: starting || ending });
   }
 
+  /** Restore the saved chat transcript for a resumed meeting. The phone mirror
+   * keeps its own UI history, so replaying desktop messages after the meeting
+   * state reset keeps both surfaces on the same conversation. Screenshot
+   * previews are display history only. The live LLM path receives the durable
+   * conversation state separately through IntelligenceManager. */
+  restoreMeetingChat(entries: Array<{ question?: string; answer: string; timestamp: number; images?: string[] }>): void {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    for (const [index, entry] of entries.entries()) {
+      const question = typeof entry?.question === 'string' ? entry.question.trim() : '';
+      const answer = typeof entry?.answer === 'string' ? entry.answer.trim() : '';
+      if (!answer) continue;
+      const id = `resume-${index}`;
+      const savedAt = new Date(entry.timestamp);
+      const createdAt = Number.isFinite(savedAt.getTime()) ? savedAt.toISOString() : new Date().toISOString();
+      const images = Array.isArray(entry.images)
+        ? entry.images.filter((image): image is string => typeof image === 'string' && image.startsWith('data:image/')).slice(0, MAX_ATTACHMENTS)
+        : [];
+      if (question || images.length) {
+        this.recordHistory({ id: `${id}:q`, role: 'user', content: question, createdAt, ...(images.length ? { images: images.map((thumb, i) => ({ id: `${id}:image:${i}`, thumb })) } : {}) });
+      }
+      this.recordHistory({ id: `${id}:a`, role: 'assistant', content: answer, createdAt });
+    }
+    this.trimImageHistory();
+    this.broadcast({ type: 'history', messages: this.history.slice(-HISTORY_LIMIT) });
+  }
+
+  /** Restore the saved spoken transcript after a resumed meeting reset. */
+  restoreMeetingTranscript(entries: Array<{ speaker?: string; text?: string; timestamp?: number; origin?: string }>): void {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    const { isSpokenSavedLine } = require('../intelligence/savedTranscriptOrigin') as
+      typeof import('../intelligence/savedTranscriptOrigin');
+    for (const entry of entries) {
+      if (!isSpokenSavedLine(entry) || !entry.speaker || !PHONE_TRANSCRIPT_SPEAKERS.has(entry.speaker)) continue;
+      const text = typeof entry?.text === 'string' ? entry.text.trim() : '';
+      if (!text) continue;
+      this.transcriptFinals.push({
+        speaker: entry.speaker,
+        text,
+        ts: Number.isFinite(entry.timestamp) ? Number(entry.timestamp) : Date.now(),
+      });
+    }
+    this.trimTranscript();
+    this.broadcast({
+      type: 'transcript-history',
+      segments: this.transcriptFinals,
+      partial: this.transcriptPartial,
+      meetingActive: this.meetingActive,
+      meetingEnded: this.meetingEnded,
+    });
+  }
+
   /**
    * Mirror the overlay's attached-screenshot tray: what its next answer will be
    * sent with. The overlay owns the tray, so it reports the whole list on every
@@ -816,7 +867,11 @@ export class PhoneMirrorService {
       const images = this.history[i].images;
       if (!images) continue;
       for (const image of images) chars += image.thumb.length;
-      if (!newest && chars > PHONE_IMAGE_HISTORY_CHARS) this.history.splice(i, 1);
+      if (!newest && chars > PHONE_IMAGE_HISTORY_CHARS) {
+        const { images: _images, ...message } = this.history[i];
+        if (message.content) this.history[i] = message;
+        else this.history.splice(i, 1);
+      }
       newest = false;
     }
   }

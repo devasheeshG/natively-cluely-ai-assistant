@@ -227,6 +227,7 @@ export class IntelligenceManager extends EventEmitter {
     /** `imagePaths`: the screenshots the answer used; the Usage tab shows previews of them. */
     logUsage(type: string, question: string, answer: string, imagePaths?: readonly string[]): void {
         this.session.logUsage(type, question, answer, imagePaths);
+        this.persistence.noteLiveChange(true);
     }
 
     /**
@@ -244,6 +245,7 @@ export class IntelligenceManager extends EventEmitter {
      */
     pushUsage(entry: any): void {
         this.session.pushUsage(entry);
+        this.persistence.noteLiveChange(true);
     }
 
     // ============================================
@@ -378,13 +380,17 @@ export class IntelligenceManager extends EventEmitter {
     }
 
     /** The conversation so far, screenshots included, as a prompt block. See IntelligenceEngine.conversationHistoryBlock. */
-    conversationHistoryBlock(alreadyIn?: string): string {
-        return this.engine.conversationHistoryBlock(alreadyIn);
+    conversationHistoryBlock(alreadyIn?: string, query?: string): string {
+        return this.engine.conversationHistoryBlock(alreadyIn, query);
     }
 
     /** A question asked on the phone, into the conversation. See IntelligenceEngine.recordPhoneTurn. */
     recordPhoneTurn(answer: string, question: string, imagePaths?: readonly string[], startedUnder?: string): void {
         this.engine.recordPhoneTurn(answer, question, imagePaths, startedUnder);
+    }
+
+    recordManualTurn(answer: string, question: string, imagePaths?: readonly string[], startedUnder?: string, from?: 'meeting' | 'user'): void {
+        this.engine.recordManualTurn(answer, question, imagePaths, startedUnder, from);
     }
 
     async runManualAnswer(question: string): Promise<string | null> {

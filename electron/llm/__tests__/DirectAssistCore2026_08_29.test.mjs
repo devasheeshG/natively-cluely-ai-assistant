@@ -1298,6 +1298,24 @@ test('the current turn wins the payload cap, and earlier screenshots take only w
   assert.match(prepared.userPrompt, /2 current image attachments accompanies this request\. 3 screenshots from earlier turns follow them/);
 });
 
+test('Groq reads all attachments in numbered batches before answering', async () => {
+  const { LLMHelper } = require(path.resolve(root, 'dist-electron/electron/LLMHelper.js'));
+  const paths = Array.from({ length: 12 }, (_, i) => `image-${i + 1}`);
+  const batches = [];
+  const helper = {
+    async generateWithGroqMultimodal(prompt, images) {
+      batches.push([prompt, images]);
+      return `<visible in ${images[0]}>`;
+    },
+  };
+  const prepared = await LLMHelper.prototype.prepareGroqImageBatches.call(helper, 'Compare all the images.', paths);
+  assert.deepEqual(prepared.paths, paths.slice(0, 5));
+  assert.deepEqual(batches.map(([, images]) => images), [paths.slice(5, 10), paths.slice(10)]);
+  assert.match(batches[0][0], /images 6 through 10/);
+  assert.match(batches[1][0], /images 11 through 12/);
+  assert.match(prepared.message, /&lt;visible in image-6&gt;[\s\S]*&lt;visible in image-11&gt;/);
+});
+
 test('history shed for budget takes its carried screenshots with it, so no image outlives its breadcrumb', async (t) => {
   const { prepareDirectAssistPrompt } = await loadDirectAssist();
   const [shot] = screenshotFixtures(t, 1);

@@ -144,6 +144,9 @@ export interface AssistantResponse {
 export class SessionTracker {
     // Context management (mirrors Swift ContextManager)
     private contextItems: ContextItem[] = [];
+    /** Context restored at Resume, kept separate from live persistence so Stop
+     * does not save the first part twice. */
+    private resumedContextItems: ContextItem[] = [];
     // Grounding-campaign2 fix (H7, 2026-07-17): this eviction bound must be >=
     // the largest `lastSeconds` any live call site actually requests, or
     // getContext(N) silently truncates to whatever this value is regardless of
@@ -209,6 +212,8 @@ export class SessionTracker {
     // ten-hour meeting is ~15,000. Only a runaway source could reach it.
     private static readonly MAX_PERSISTED_SEGMENTS = 200_000;
     private fullUsage: any[] = []; // UsageInteraction
+    private pendingUsagePreviews = new Set<Promise<void>>();
+    private usageImageSources = new WeakMap<object, readonly string[]>();
     /**
      * Every usage entry ever pushed, never reset (2026-11-19). The funnel's
      * answers-per-meeting is the difference across a meeting; fullUsage.length
@@ -430,6 +435,7 @@ export class SessionTracker {
      */
     clearSessionContext(): void {
         this.contextItems = [];
+        this.resumedContextItems = [];
         this.activeDesign.clear();
         this.pendingDiagramRepairs = [];
         this.lastRepairedAnswer = null;
@@ -821,7 +827,7 @@ export class SessionTracker {
      */
     getContext(lastSeconds: number = 120): ContextItem[] {
         const cutoff = Date.now() - (lastSeconds * 1000);
-        return this.contextItems.filter(item => item.timestamp >= cutoff);
+        return [...this.resumedContextItems, ...this.contextItems.filter(item => item.timestamp >= cutoff)];
     }
 
     /**
@@ -852,7 +858,7 @@ export class SessionTracker {
         const cutoff = Number.isFinite(lastSeconds)
             ? Date.now() - (lastSeconds * 1000)
             : -Infinity;
-        const out: ContextItem[] = [];
+        const out: ContextItem[] = [...this.resumedContextItems];
         // Found from the end: lines arrive roughly in time order, so the window starts where a
         // run of lines older than the cutoff begins (a run, not the first one,
         // because providers' timestamps can be slightly out of order). This
@@ -876,6 +882,22 @@ export class SessionTracker {
             out.push({ role, text, timestamp: seg.timestamp, ...(role === 'user' && seg.origin === 'manual_chat' ? { typed: true } : {}) });
         }
         return out;
+    }
+
+    /** Restore the prior meeting's conversational context without re-saving it
+     * as a second copy when the resumed meeting stops. */
+    restoreMeetingContext(segments: readonly TranscriptSegment[]): void {
+        if (!Array.isArray(segments) || segments.length === 0) return;
+        const kept = segments.filter((segment) => typeof segment?.text === 'string' && segment.text.trim()).slice(-6000);
+        this.resumedContextItems = kept.map((segment) => {
+            const role = this.mapSpeakerToRole(segment.speaker);
+            return {
+                role,
+                text: segment.text.trim(),
+                timestamp: segment.timestamp,
+                ...(role === 'user' && segment.origin === 'manual_chat' ? { typed: true } : {}),
+            };
+        });
     }
 
     /**
@@ -1066,7 +1088,28 @@ export class SessionTracker {
 
     /** Every AI interaction of the meeting still in memory, for saving it (includes those before a mid-meeting reset). */
     getPersistableUsage(): any[] {
-        return this.usageArchive.length > 0 ? [...this.usageArchive, ...this.fullUsage] : this.fullUsage;
+        const entries = this.usageArchive.length > 0 ? [...this.usageArchive, ...this.fullUsage] : this.fullUsage;
+        for (const entry of entries) this.keepUsageScreenContext(entry);
+        return entries;
+    }
+
+    /** Stop waits for previews so a fast Stop cannot save usage before the
+     * temporary screenshot files are removed. */
+    async waitForUsagePreviews(): Promise<void> {
+        while (this.pendingUsagePreviews.size > 0) {
+            await Promise.all([...this.pendingUsagePreviews]);
+        }
+    }
+
+    private keepUsageScreenContext(entry: { screenContext?: string }): void {
+        const paths = this.usageImageSources.get(entry);
+        if (!paths) return;
+        const { getTranscriptionByNames, getBackupScreenRead } =
+            require('./services/screen/screenTranscription') as typeof import('./services/screen/screenTranscription');
+        const text = getTranscriptionByNames(paths) || getBackupScreenRead(paths);
+        if (!text) return;
+        entry.screenContext = text;
+        this.usageImageSources.delete(entry);
     }
 
     private archiveUsage(entries: any[]): void {
@@ -1076,6 +1119,7 @@ export class SessionTracker {
         for (const e of entries) this.archivedImageChars += imageChars(e);
         if (this.usageArchive.length > SessionTracker.MAX_ARCHIVED_USAGE) {
             const dropped = this.usageArchive.slice(0, this.usageArchive.length - SessionTracker.MAX_ARCHIVED_USAGE);
+            for (const entry of dropped) this.keepUsageScreenContext(entry);
             for (const e of dropped) this.archivedImageChars -= imageChars(e);
             // Their text goes to disk; screenshot previews of answers this old do not.
             try { this.usageOverflowSink?.(dropped.map((e) => (Array.isArray(e?.images) ? (({ images: _i, ...rest }) => rest)(e) : e))); }
@@ -1320,9 +1364,13 @@ export class SessionTracker {
         this.usagePushedTotal += 1;
         this.capUsageArray();
         if (Array.isArray(imagePaths) && imagePaths.length > 0) {
-            makeUsagePreviews(imagePaths)
+            this.usageImageSources.set(entry, imagePaths);
+            const previewPromise = makeUsagePreviews(imagePaths)
                 .then((images) => { if (images.length > 0) entry.images = images; })
-                .catch((err) => console.warn('[SessionTracker] Screenshot previews for usage failed:', err?.message ?? err));
+                .catch((err) => console.warn('[SessionTracker] Screenshot previews for usage failed:', err?.message ?? err))
+                .then(() => undefined);
+            this.pendingUsagePreviews.add(previewPromise);
+            void previewPromise.finally(() => this.pendingUsagePreviews.delete(previewPromise));
         }
     }
 
@@ -1354,6 +1402,7 @@ export class SessionTracker {
      */
     reset(opts: { keepMeetingRecord?: boolean } = {}): void {
         this.contextItems = [];
+        this.resumedContextItems = [];
         if (!opts.keepMeetingRecord) {
             this.persistedTranscript = [];
             this.sessionStartTime = Date.now();

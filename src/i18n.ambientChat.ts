@@ -21,18 +21,20 @@ const ROWS: Record<string, Row> = {
     'Ambient AI Chat がオンのため、この会議は聞き取られず、文字起こしもされません。',
     'Ambient AI Chat está activado, así que esta reunión no se escucha ni se transcribe.',
   ],
-  // The banner's title and button; its message is the row above.
-  'Mic is off': [
-    'Микрофон выключен',
-    '麦克风已关闭',
-    'マイクはオフです',
-    'El micrófono está apagado',
+  // The banner's title and button; its message is the row above. Ambient Chat
+  // controls both microphone and system/interviewer audio, so this copy stays
+  // broader than a mic-only action.
+  'Audio is off': [
+    'Звук выключен',
+    '音频已关闭',
+    '音声はオフです',
+    'El audio está apagado',
   ],
-  'Turn on mic': [
-    'Включить микрофон',
-    '开启麦克风',
-    'マイクをオンにする',
-    'Activar micrófono',
+  'Turn on audio': [
+    'Включить звук',
+    '开启音频',
+    '音声をオンにする',
+    'Activar audio',
   ],
 };
 

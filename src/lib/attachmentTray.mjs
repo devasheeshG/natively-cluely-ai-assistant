@@ -1,7 +1,7 @@
 // The overlay's attached images (screenshots, phone images, and the formula
 // images a page capture brings, #645), kept to what one answer request takes.
 
-export const MAX_ATTACHMENTS = 5;
+export const MAX_ATTACHMENTS = 20;
 
 /**
  * `tray` with `item` added. A capture's formula images replace any earlier

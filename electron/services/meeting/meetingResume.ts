@@ -15,6 +15,8 @@
 // Pure: no electron, no database. The same on macOS and Windows
 // (MeetingResume2026_11_02.test.mjs).
 
+import { MAX_ATTACHMENTS } from '../../../src/lib/attachmentTray.mjs';
+
 export type MeetingSurfaceKind = 'overlay' | 'notepad';
 
 /** The surface a saved meeting was taken on; anything else (older meetings) is the overlay. */
@@ -200,9 +202,9 @@ export function resumedPartAddedNothing(input: {
 }
 
 /** Earlier answers the overlay shows again when a meeting is resumed (the newest). */
-export const RESUMED_CHAT_MAX = 40;
+export const RESUMED_CHAT_MAX = 400;
 
-/** One earlier answer as the overlay needs it: no images, no bookkeeping. */
+/** A saved exchange with any retained screenshot evidence. */
 export interface ResumedChatEntry {
     type: string;
     timestamp: number;
@@ -211,6 +213,10 @@ export interface ResumedChatEntry {
     source?: string;
     synthetic?: boolean;
     hasImages?: boolean;
+    images?: string[];
+    /** Resume-only paths written by main from saved screenshot previews. */
+    imagePaths?: string[];
+    screenContext?: string;
 }
 
 /**
@@ -226,7 +232,12 @@ export function resumedChatFrom(usage: unknown): ResumedChatEntry[] {
         const answer = typeof (u as any).answer === 'string' ? (u as any).answer.trim() : '';
         if (!answer) continue;
         const question = typeof (u as any).question === 'string' ? (u as any).question.trim() : '';
-        const images = [(u as any).imagePaths, (u as any).images].some((v) => Array.isArray(v) && v.length > 0);
+        const rawImages = Array.isArray((u as any).images) ? (u as any).images : [];
+        const images = rawImages
+            .map((v: unknown) => typeof v === 'string' ? v : (v && typeof v === 'object' && typeof (v as any).thumb === 'string' ? (v as any).thumb : ''))
+            .filter((v: unknown): v is string => typeof v === 'string' && /^data:image\/(?:jpeg|png|webp);base64,/.test(v))
+            .slice(0, MAX_ATTACHMENTS);
+        const hasImageAttachments = rawImages.length > 0 || (Array.isArray((u as any).imagePaths) && (u as any).imagePaths.length > 0);
         out.push({
             type: typeof (u as any).type === 'string' ? (u as any).type : 'chat',
             timestamp: Number((u as any).timestamp) || 0,
@@ -234,11 +245,22 @@ export function resumedChatFrom(usage: unknown): ResumedChatEntry[] {
             answer,
             ...(typeof (u as any).source === 'string' ? { source: (u as any).source } : {}),
             ...((u as any).synthetic === true ? { synthetic: true } : {}),
-            ...(images ? { hasImages: true } : {}),
+            ...(hasImageAttachments ? { hasImages: true } : {}),
+            ...(images.length ? { images } : {}),
+            ...(typeof (u as any).screenContext === 'string' ? { screenContext: (u as any).screenContext } : {}),
         });
     }
     out.sort((a, b) => a.timestamp - b.timestamp);
-    return out.slice(-RESUMED_CHAT_MAX);
+    const recent = out.slice(-RESUMED_CHAT_MAX);
+    // Keep text for every restored exchange and bound the renderer's initial
+    // media payload. Older images stay in the meeting's Usage history.
+    let imageChars = 0;
+    for (let i = recent.length - 1; i >= 0; i--) {
+        const entry = recent[i];
+        imageChars += entry.images?.reduce((total, image) => total + image.length, 0) ?? 0;
+        if (imageChars > 12_000_000) delete entry.images;
+    }
+    return recent;
 }
 
 /**

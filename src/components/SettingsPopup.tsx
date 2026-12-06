@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { MessageSquare, Camera, Zap, Eye } from 'lucide-react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
+import { MessageSquare, Camera, Zap, Eye, MicOff } from 'lucide-react';
 import { useShortcuts } from '../hooks/useShortcuts';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { getModifierSymbol } from '../utils/platformUtils';
@@ -73,6 +73,11 @@ const SettingsPopup = () => {
     const { shortcuts } = useShortcuts();
     const isLightTheme = useResolvedTheme() === 'light';
     const [isUndetectable, setIsUndetectable] = useState(false);
+    const [meetingActive, setMeetingActive] = useState(false);
+    const [ambientChatSetting, setAmbientChatSetting] = useState(false);
+    const [ambientChatMeetingOn, setAmbientChatMeetingOn] = useState(false);
+    const [ambientChatTransitioning, setAmbientChatTransitioning] = useState(false);
+    const ambientChatRevision = useRef(0);
     const [useGroqFastText, setUseGroqFastText] = useState(() => {
         return localStorage.getItem('natively_groq_fast_text') === 'true';
     });
@@ -126,9 +131,23 @@ const SettingsPopup = () => {
         }
     };
 
+    const refreshAmbientChatState = useCallback(async () => {
+        const revision = ++ambientChatRevision.current;
+        const [active, setting, capture] = await Promise.all([
+            window.electronAPI?.getMeetingActive?.(),
+            window.electronAPI?.getAmbientChatEnabled?.(),
+            window.electronAPI?.getMeetingAudioCapture?.(),
+        ]).catch(() => []);
+        if (revision !== ambientChatRevision.current) return;
+        if (typeof active === 'boolean') setMeetingActive(active);
+        if (typeof setting === 'boolean') setAmbientChatSetting(setting);
+        if (capture) setAmbientChatMeetingOn(capture.withoutAudio);
+    }, []);
+
     // Load Initial Data and refresh on focus
     useEffect(() => {
         loadCredentials();
+        void refreshAmbientChatState();
         const handleFocus = () => loadCredentials();
         window.addEventListener('focus', handleFocus);
 
@@ -142,6 +161,7 @@ const SettingsPopup = () => {
         // @ts-ignore
         const unsubscribeShown = window.electronAPI?.onSettingsWindowShown?.(() => {
             loadCredentials();
+            void refreshAmbientChatState();
             try {
                 // Undetectable's INITIAL fetch is mount-only; its change
                 // listener only covers changes made while this window exists.
@@ -153,7 +173,28 @@ const SettingsPopup = () => {
             window.removeEventListener('focus', handleFocus);
             unsubscribeShown?.();
         };
-    }, []);
+    }, [refreshAmbientChatState]);
+
+    useEffect(() => {
+        const unsubscribeSetting = window.electronAPI?.onAmbientChatChanged?.((enabled: boolean) => {
+            setAmbientChatSetting(enabled);
+            void refreshAmbientChatState();
+        });
+        const unsubscribeCapture = window.electronAPI?.onMeetingAudioCapture?.((state: { withoutAudio: boolean }) => {
+            setAmbientChatMeetingOn(state?.withoutAudio === true);
+            void refreshAmbientChatState();
+        });
+        const unsubscribeMeeting = window.electronAPI?.onMeetingStateChanged?.(({ isActive }) => {
+            setMeetingActive(isActive === true);
+            void refreshAmbientChatState();
+        });
+        return () => {
+            ambientChatRevision.current++;
+            unsubscribeSetting?.();
+            unsubscribeCapture?.();
+            unsubscribeMeeting?.();
+        };
+    }, [refreshAmbientChatState]);
 
     // Sync meeting interface theme from localStorage and main process
     useEffect(() => {
@@ -356,6 +397,7 @@ const SettingsPopup = () => {
         onToggle: () => void;
         onClassName: string;
         disabled?: boolean;
+        description?: string;
     }) => (
         <div
             key={row.key}
@@ -367,6 +409,8 @@ const SettingsPopup = () => {
                 if ((e.target as HTMLElement).closest('[data-on]')) return;
                 row.onToggle();
             }}
+            title={row.description}
+            aria-label={row.description ?? row.label}
             className={`h-[30px] px-2 flex items-center gap-2 rounded-[10px] select-none cursor-default transition-colors duration-100 ${row.disabled ? 'opacity-45' : `${itemHoverClass} glass-popup-row`}`}
         >
             <span className={`w-3.5 h-3.5 shrink-0 flex items-center justify-center transition-colors ${row.checked && !row.disabled ? iconOnClass : iconOffClass}`}>
@@ -403,6 +447,19 @@ const SettingsPopup = () => {
     );
 
     const iconClass = 'w-3.5 h-3.5';
+    const ambientChatChecked = meetingActive ? ambientChatMeetingOn : ambientChatSetting;
+    const toggleAmbientChat = async () => {
+        if (ambientChatTransitioning) return;
+        setAmbientChatTransitioning(true);
+        try {
+            await window.electronAPI?.setAmbientChatEnabled?.(!ambientChatChecked);
+        } catch (error) {
+            console.error('Failed to toggle Ambient AI Chat:', error);
+        } finally {
+            await refreshAmbientChatState();
+            setAmbientChatTransitioning(false);
+        }
+    };
 
     return (
         <div
@@ -440,6 +497,17 @@ const SettingsPopup = () => {
                         onClassName: isDarkBg
                             ? 'bg-white shadow-[0_2px_8px_rgba(255,255,255,0.2)]'
                             : 'bg-slate-900 shadow-[0_2px_8px_rgba(15,23,42,0.18)]',
+                    })}
+
+                    {renderToggleRow({
+                        key: 'ambient-chat',
+                        icon: <MicOff className={iconClass} />,
+                        label: 'Ambient Chat',
+                        description: 'Controls microphone and system/interviewer audio for this meeting',
+                        checked: ambientChatChecked,
+                        disabled: ambientChatTransitioning,
+                        onToggle: () => { void toggleAmbientChat(); },
+                        onClassName: accentTrackClass,
                     })}
 
                     {/* See fastResponseAvailable. */}
