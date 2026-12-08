@@ -21,7 +21,6 @@ test('a hung flag read is bounded and decided from the local mirrors', () => {
 test('nothing onboarding-related starts under the welcome', () => {
   assert.match(app, /showWelcome === false && !isSettingsOpen/, 'isAppReady must wait for the welcome');
   assert.match(app, /!isolateOnboarding && showWelcome === false/, 'the toaster orchestrator must not mount under it');
-  assert.match(app, /if \(showStartup \|\| showWelcome !== false\) return;/, 'the Hindsight banner must not schedule under it');
 });
 
 test('the welcome is marked seen in both stores only when the tour ends', () => {

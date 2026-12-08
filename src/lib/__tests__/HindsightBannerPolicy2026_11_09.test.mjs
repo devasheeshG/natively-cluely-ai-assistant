@@ -65,23 +65,11 @@ test('malformed statuses are ignored', () => {
   assert.equal(hindsightStatusKey(null), null);
 });
 
-// ── Wiring ────────────────────────────────────────────────────────────────
-const banner = fs.readFileSync(path.resolve(here, '../../components/HindsightStatusBanner.tsx'), 'utf8');
-const ipc = fs.readFileSync(path.resolve(here, '../../../electron/ipcHandlers.ts'), 'utf8');
-const preload = fs.readFileSync(path.resolve(here, '../../../electron/preload.ts'), 'utf8');
-const manager = fs.readFileSync(path.resolve(here, '../../../electron/services/HindsightManager.ts'), 'utf8');
-
-test('the banner reads the current status on mount, and a broadcast heard first wins', () => {
-  assert.match(banner, /window\.electronAPI\?\.getHindsightStatus\?\.\(\)/);
-  assert.match(banner, /if \(live && !heard && current\) setBanner/);
-  assert.doesNotMatch(banner, /setDismissed\(false\)/, 'no broadcast clears the ✕ any more');
-});
-
-test('main keeps the last status and answers hindsight:get-status', () => {
-  assert.match(manager, /this\.lastStatus = payload;\s*try \{/, 'kept before the send, even headless');
-  assert.match(ipc, /safeHandle\('hindsight:get-status'[\s\S]*?getLastStatus\(\)/);
-  assert.match(preload, /getHindsightStatus: \(\) => ipcRenderer\.invoke\('hindsight:get-status'\)/);
-  // The two statuses ipcHandlers broadcasts itself are kept too, or a reload
-  // would read a stale failure after "disabled by user".
-  assert.equal((ipc.match(/\.noteStatus\(status\)/g) ?? []).length, 2);
+test('the free app mounts no Hindsight UI and registers no Hindsight server handlers', () => {
+  const app = fs.readFileSync(path.resolve(here, '../../App.tsx'), 'utf8');
+  const ipc = fs.readFileSync(path.resolve(here, '../../../electron/ipcHandlers.ts'), 'utf8');
+  const main = fs.readFileSync(path.resolve(here, '../../../electron/main.ts'), 'utf8');
+  assert.doesNotMatch(app, /HindsightStatusBanner/);
+  assert.doesNotMatch(ipc, /safeHandle\('(?:hindsight|search:memories)/);
+  assert.doesNotMatch(main, /HindsightManager/);
 });
