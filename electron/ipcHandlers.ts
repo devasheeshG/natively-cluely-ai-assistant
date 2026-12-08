@@ -1,4 +1,4 @@
-import { isOpenAiResponseTier } from '../src/lib/openAiResponseTier';
+import { curlUsesResponsesEndpoint, isOpenAiResponseTier, ULTRAFAST_ENDPOINT_ERROR } from '../src/lib/openAiResponseTier';
 // ipcHandlers.ts
 
 import * as crypto from 'crypto';
@@ -15091,6 +15091,9 @@ export function initializeIpcHandlers(appState: AppState): void {
 
     if ('responseTier' in provider && !isOpenAiResponseTier(provider.responseTier)) {
       return { ok: false, error: 'Invalid OpenAI response tier' };
+    }
+    if ('responseTier' in provider && provider.responseTier === 'ultrafast' && !curlUsesResponsesEndpoint((provider as any).curlCommand)) {
+      return { ok: false, error: ULTRAFAST_ENDPOINT_ERROR };
     }
 
     if (

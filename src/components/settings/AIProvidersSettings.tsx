@@ -1,4 +1,4 @@
-import { OPENAI_RESPONSE_TIERS, isOpenAiResponseTier, type OpenAiResponseTier } from '../../lib/openAiResponseTier';
+import { OPENAI_RESPONSE_TIERS, curlUsesResponsesEndpoint, isOpenAiResponseTier, ULTRAFAST_ENDPOINT_ERROR, type OpenAiResponseTier } from '../../lib/openAiResponseTier';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { useLanguage, useT } from '../../i18n';
 import type { VisionModelState } from '../../types/electron';
@@ -5271,6 +5271,10 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
             setCurlError(validation.message || t("Invalid cURL command."));
             return;
         }
+        if (customTier === 'ultrafast' && !curlUsesResponsesEndpoint(customCurl)) {
+            setCurlError(t(ULTRAFAST_ENDPOINT_ERROR));
+            return;
+        }
 
         const newProvider: CustomProvider = {
             id: editingProvider ? editingProvider.id : crypto.randomUUID(),
@@ -5800,6 +5804,7 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                                                 finally { setTierSaving(false); }
                                             }}
                                         />
+                                        {openAiTier === 'ultrafast' && <span className="text-xs aip-muted">{t('Requires an Ultrafast-compatible model, such as GPT-6.2 Sol, and uses higher OpenAI pricing.')}</span>}
                                         {tierSaveError && <span role="status" className="text-xs aip-muted">{t('Could not save response tier.')}</span>}
                                     </div>
                                 ) : id !== 'fluxion' || !hasStoredKey.fluxion ? undefined : (
@@ -6794,13 +6799,15 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                                 </p>
                             </div>
 
-                            {/(?:\/chat\/completions|\/responses)(?:[?\/\s'"]|$)/.test(customCurl) && (
+                            {(customTier === 'ultrafast' || /(?:\/chat\/completions|\/responses)(?:[?\/\s'"]|$)/.test(customCurl)) && (
                                 <div>
                                     <label className="block aip-label mb-1">{t('Response tier')}</label>
                                     <AipSelect
                                         value={customTier}
                                         label={t('Response tier for this provider')}
-                                        options={[{ id: '', name: t('Use request template') }, ...OPENAI_RESPONSE_TIERS.map(tier => ({ ...tier, name: t(tier.name) }))]}
+                                        options={[{ id: '', name: t('Use request template') }, ...OPENAI_RESPONSE_TIERS
+                                            .filter(tier => tier.id !== 'ultrafast' || customTier === 'ultrafast' || curlUsesResponsesEndpoint(customCurl))
+                                            .map(tier => ({ ...tier, name: t(tier.name) }))]}
                                         onChange={value => setCustomTier(isOpenAiResponseTier(value) ? value : '')}
                                     />
                                 </div>

@@ -23,6 +23,7 @@ jobs:
       - run: npm run typecheck:ts7
       - run: npm run build:electron:core-smoke
       - run: node --experimental-strip-types --test src/lib/__tests__/meetingPreparationAndTier.test.mjs electron/audio/__tests__/AmbientChatRuntimeToggle2026_12_06.test.mjs electron/audio/__tests__/ReconfigureUsesMeetingDevices2026_10_23.test.mjs src/lib/__tests__/resumedChat2026_11_03.test.mjs src/lib/__tests__/attachmentTray2026_10_24.test.mjs
+      - run: node --test electron/llm/__tests__/OpenAiNoSamplingParams.test.mjs
 
   build-free-dmg:
     runs-on: macos-26

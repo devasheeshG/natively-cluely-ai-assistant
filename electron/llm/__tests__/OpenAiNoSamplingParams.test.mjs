@@ -32,8 +32,11 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import OpenAI from 'openai';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const modPath = path.resolve(__dirname, '../../../dist-electron/electron/LLMHelper.js');
@@ -139,4 +142,112 @@ test('OpenAI sends the configured service tier for text and multimodal answers',
     if (previous) globalThis[key] = previous;
     else delete globalThis[key];
   }
+});
+
+function openAiSse(...events) {
+  const body = events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+function makeUltrafastHelper(fetch) {
+  const helper = makeHelperWithStub([]);
+  helper.openaiClient = new OpenAI({ apiKey: 'fixture', baseURL: 'https://api.openai.com/v1', maxRetries: 0, fetch });
+  helper.getOpenAiResponseTier = () => 'ultrafast';
+  return helper;
+}
+
+const ULTRAFAST_MODEL = 'gpt-6.2-sol';
+const OPENAI_RESPONSE_DONE = { type: 'response.completed', response: { status: 'completed' } };
+
+async function readStream(stream) {
+  let text = '';
+  for await (const delta of stream) text += delta;
+  return text;
+}
+
+test('Ultrafast uses the Responses endpoint in all three OpenAI answer paths and sends screenshot bytes', async t => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'natively-ultrafast-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const imagePaths = [path.join(temp, 'first.png'), path.join(temp, 'second.png')];
+  await Promise.all(imagePaths.map((file, i) => writeFile(file, `screenshot ${i}`)));
+
+  const requests = [];
+  const helper = makeUltrafastHelper(async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push({ url: String(url), body });
+    if (body.stream) {
+      return openAiSse(
+        { type: 'response.reasoning_text.delta', delta: 'private' },
+        { type: 'response.output_text.delta', delta: 'stream' },
+        { type: 'response.output_text.delta', delta: 'ed' },
+        OPENAI_RESPONSE_DONE,
+      );
+    }
+    return Response.json({ object: 'response', status: 'completed', output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'complete' }] },
+    ] });
+  });
+  // Use the same image bytes and MIME type contract as the image processor without loading native modules.
+  helper.processImage = async file => ({ mimeType: 'image/png', data: await readFile(file, 'base64') });
+
+  const question = 'Question with prior conversation';
+  assert.equal(await readStream(helper.streamWithOpenai(question, 'instructions', ULTRAFAST_MODEL)), 'streamed');
+  assert.equal(await readStream(helper.streamWithOpenaiMultimodal(question, imagePaths, 'instructions', ULTRAFAST_MODEL)), 'streamed');
+  assert.equal(await helper.generateWithOpenai(question, 'instructions', imagePaths, ULTRAFAST_MODEL), 'complete');
+
+  const imageParts = imagePaths.map((_, i) => ({
+    type: 'input_image', detail: 'auto', image_url: `data:image/png;base64,${Buffer.from(`screenshot ${i}`).toString('base64')}`,
+  }));
+  assert.equal(requests.length, 3);
+  for (const [i, { url, body }] of requests.entries()) {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    assert.equal(body.service_tier, 'ultrafast');
+    assert.equal(body.store, false);
+    assert.equal(body.model, ULTRAFAST_MODEL);
+    assert.equal(body.instructions, 'instructions');
+    assert.equal(body.stream === true, i < 2);
+    assert.ok(body.max_output_tokens > 0);
+    assert.ok(body.prompt_cache_key);
+    assert.deepEqual(body.input, [{ role: 'user', content: [{ type: 'input_text', text: question }, ...(i ? imageParts : [])] }]);
+    for (const key of [...FORBIDDEN_SAMPLING_PARAMS, 'messages', 'max_completion_tokens']) assert.ok(!(key in body));
+  }
+});
+
+test('Ultrafast reports provider failure, incomplete output and early EOF', async () => {
+  const cases = [
+    [openAiSse({ type: 'response.failed', response: { status: 'failed', error: { message: 'Tier unavailable' } } }), /Tier unavailable/],
+    [openAiSse({ type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } } }), /max_output_tokens/],
+    [openAiSse({ type: 'response.output_text.delta', delta: 'partial' }), /ended before completion/],
+    [openAiSse({ type: 'error', message: 'Stream rejected' }), /Stream rejected/],
+  ];
+  for (const [response, error] of cases) {
+    const helper = makeUltrafastHelper(async () => response);
+    await assert.rejects(drain(helper.streamWithOpenai('question', undefined, ULTRAFAST_MODEL)), error);
+  }
+});
+
+test('Ultrafast stops consuming tokens after cancellation and skips a pre-cancelled request', async () => {
+  const controller = new AbortController();
+  let requests = 0;
+  const helper = makeUltrafastHelper(async (_url, init) => {
+    requests++;
+    assert.ok(init.signal);
+    return openAiSse({ type: 'response.output_text.delta', delta: 'one' }, { type: 'response.output_text.delta', delta: 'two' }, OPENAI_RESPONSE_DONE);
+  });
+  const stream = helper.streamWithOpenai('question', undefined, ULTRAFAST_MODEL, controller.signal);
+  assert.deepEqual(await stream.next(), { done: false, value: 'one' });
+  controller.abort();
+  assert.deepEqual(await stream.next(), { done: true, value: undefined });
+  await drain(helper.streamWithOpenai('question', undefined, ULTRAFAST_MODEL, controller.signal));
+  assert.equal(requests, 1);
+});
+
+test('custom Responses providers extract JSON answers and only stream user-visible deltas', () => {
+  const helper = makeHelperWithStub([]);
+  const output = { type: 'message', content: [{ type: 'output_text', text: 'answer' }] };
+  assert.equal(helper.extractFromCommonFormats({ object: 'response', output: [{ type: 'reasoning' }, output] }), 'answer');
+  assert.equal(helper.parseStreamLine('data: {"type":"response.output_text.delta","delta":"answer"}'), 'answer');
+  assert.equal(helper.parseStreamLine('data: {"type":"response.reasoning_text.delta","delta":"private"}'), '');
+  assert.equal(helper.parseStreamLine('data: {"type":"response.completed","response":{"output":[]}}'), '');
+  assert.throws(() => helper.parseStreamLine('data: {"type":"response.failed","response":{"error":{"message":"Tier unavailable"}}}'), /Tier unavailable/);
 });

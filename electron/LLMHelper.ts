@@ -7756,13 +7756,68 @@ let isMultimodal = !!(imagePaths?.length);
    * Non-streaming OpenAI generation with proper system/user separation.
    * PREFIX CACHING: see streamWithOpenai for the caching contract.
    */
-  private openAiResponseTierParam() {
+  private getOpenAiResponseTier() {
     try {
       const { SettingsManager } = require('./services/SettingsManager') as typeof import('./services/SettingsManager');
       const tier = SettingsManager.getInstance().get('openaiResponseTier');
-      return isOpenAiResponseTier(tier) ? { service_tier: tier } : {};
+      return isOpenAiResponseTier(tier) ? tier : undefined;
     } catch {
-      return {};
+      return undefined;
+    }
+  }
+
+  private async buildOpenAiUltrafastRequest(model: string, userMessage: string, systemPrompt?: string, imagePaths?: string[]) {
+    const content: OpenAI.Responses.ResponseInputContent[] = [{ type: 'input_text', text: userMessage }];
+    const images = await this.buildOpenAiImageParts(imagePaths ?? []);
+    if (images.length !== (imagePaths?.length ?? 0)) {
+      throw new DirectAssistError('INVALID_ATTACHMENT', 'A screenshot attachment could not be read.');
+    }
+    for (const image of images) {
+      content.push({ type: 'input_image', image_url: image.image_url.url, detail: 'auto' });
+    }
+    const cacheKey = this.getOpenAiPromptCacheKey(systemPrompt);
+    return {
+      model,
+      // The HTTP endpoint supports Ultrafast before the installed SDK's type union does.
+      service_tier: 'ultrafast' as unknown as OpenAI.Responses.ResponseCreateParams['service_tier'],
+      store: false,
+      input: [{ role: 'user' as const, content }],
+      max_output_tokens: getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
+      ...(systemPrompt ? { instructions: systemPrompt, prompt_cache_key: cacheKey } : {}),
+    };
+  }
+
+  private async * streamOpenAiUltrafast(model: string, userMessage: string, systemPrompt?: string, imagePaths?: string[], signal?: AbortSignal): AsyncGenerator<string, void, unknown> {
+    if (signal?.aborted) return;
+    const request = { ...await this.buildOpenAiUltrafastRequest(model, userMessage, systemPrompt, imagePaths), stream: true as const };
+    if (signal?.aborted) return;
+    require('./llm/providerPayloadCapture').captureProviderPayload({
+      provider: 'openai', classification: 'sdk_request_object_before_serialization', payload: request,
+    });
+    try {
+      const stream = await this.openaiClient!.responses.create(request, { signal, ...sdkRetryOptions(signal) });
+      for await (const event of stream) {
+        if (signal?.aborted) return;
+        if (event?.type === 'response.output_text.delta' || event?.type === 'response.refusal.delta') {
+          if (event.delta) yield event.delta;
+        } else if (event?.type === 'response.completed') {
+          return;
+        } else if (event?.type === 'response.failed' || event?.type === 'response.incomplete') {
+          this.assertOpenAiResponseComplete(event.response);
+        } else if (event?.type === 'error') {
+          throw new Error(event.message || 'OpenAI Ultrafast stream failed.');
+        }
+      }
+      if (!signal?.aborted) throw new Error('OpenAI Ultrafast stream ended before completion.');
+    } catch (error) {
+      if (!signal?.aborted) throw error;
+    }
+  }
+
+  private assertOpenAiResponseComplete(response: OpenAI.Responses.Response): void {
+    if (response.status !== 'completed') {
+      const reason = response.error?.message ?? response.incomplete_details?.reason ?? response.status;
+      throw new Error(`OpenAI Ultrafast response did not complete (${reason ?? 'unknown status'}).`);
     }
   }
 
@@ -7799,6 +7854,20 @@ let isMultimodal = !!(imagePaths?.length);
 
     // Use explicit override, then current model if it's OpenAI, else baseline constant
     const model = modelId || (this.isOpenAiModel(this.currentModelId) ? this.currentModelId : OPENAI_MODEL);
+    const tier = this.getOpenAiResponseTier();
+    if (tier === 'ultrafast') {
+      const request = await this.buildOpenAiUltrafastRequest(model, userMessage, systemPrompt, imagePaths);
+      require('./llm/providerPayloadCapture').captureProviderPayload({
+        provider: 'openai', classification: 'sdk_request_object_before_serialization', payload: request,
+      });
+      const response = await this.withTimeout(
+        this.withRetry(() => this.openaiClient!.responses.create(request), 3, circuitKey),
+        60000,
+        `OpenAI Ultrafast (${model})`,
+      );
+      this.assertOpenAiResponseComplete(response);
+      return stripLeadingReasoningBlock(response.output_text || '');
+    }
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -7824,7 +7893,7 @@ let isMultimodal = !!(imagePaths?.length);
       messages,
       // OPENAI_NO_SAMPLING_PARAMS — do NOT add temperature/seed/top_p here (gpt-5/o-series 400 on them).
       max_completion_tokens: model.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(model) : getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
-      ...this.openAiResponseTierParam(),
+      ...(tier ? { service_tier: tier } : {}),
       ...openaiReasoningParam(model), // minimal reasoning for gpt-5/o-series (fast TTFT)
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     };
@@ -9622,6 +9691,16 @@ let isMultimodal = !!(imagePaths?.length);
    */
   private extractFromCommonFormats(data: any): string {
     if (!data || typeof data === 'string') return data || "";
+
+    if (data.type === 'response.output_text.delta' || data.type === 'response.refusal.delta') {
+      return typeof data.delta === 'string' ? data.delta : '';
+    }
+    if (typeof data.type === 'string' && data.type.startsWith('response.')) return '';
+    if (data.object === 'response' && Array.isArray(data.output)) {
+      return data.output.flatMap((item: OpenAI.Responses.ResponseOutputItem) => item.type === 'message'
+        ? item.content.map(part => part.type === 'output_text' ? part.text : part.refusal)
+        : []).join('');
+    }
 
     // Ollama format: { response: "..." }
     if (typeof data.response === 'string') return data.response;
@@ -14213,6 +14292,11 @@ let isMultimodal = !!(imagePaths?.length);
 
     // Use explicit override, then currentModelId if it's an OpenAI model, else baseline constant
     const model = modelId || (this.isOpenAiModel(this.currentModelId) ? this.currentModelId : OPENAI_MODEL);
+    const tier = this.getOpenAiResponseTier();
+    if (tier === 'ultrafast') {
+      yield* this.streamOpenAiUltrafast(model, userMessage, systemPrompt, undefined, abortSignal);
+      return;
+    }
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -14230,7 +14314,7 @@ let isMultimodal = !!(imagePaths?.length);
       // reasoning models (incl. default gpt-5.4) 400 on non-default sampling; use API default
       // for ALL OpenAI models. Steer via reasoning_effort only. Guarded by OpenAiNoSamplingParams.test.mjs.
       max_completion_tokens: model.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(model) : getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
-      ...this.openAiResponseTierParam(),
+      ...(tier ? { service_tier: tier } : {}),
       ...openaiReasoningParam(model), // minimal reasoning for gpt-5/o-series (fast TTFT)
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     };
@@ -14534,6 +14618,11 @@ let isMultimodal = !!(imagePaths?.length);
 
     // Use explicit override, then currentModelId if it's an OpenAI model, else baseline constant
     const model = modelId || (this.isOpenAiModel(this.currentModelId) ? this.currentModelId : OPENAI_MODEL);
+    const tier = this.getOpenAiResponseTier();
+    if (tier === 'ultrafast') {
+      yield* this.streamOpenAiUltrafast(model, userMessage, systemPrompt, imagePaths, abortSignal);
+      return;
+    }
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -14557,7 +14646,7 @@ let isMultimodal = !!(imagePaths?.length);
       stream: true,
       // OPENAI_NO_SAMPLING_PARAMS — do NOT add temperature/seed/top_p here (gpt-5/o-series 400 on them).
       max_completion_tokens: model.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(model) : getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
-      ...this.openAiResponseTierParam(),
+      ...(tier ? { service_tier: tier } : {}),
       ...openaiReasoningParam(model), // minimal reasoning for gpt-5/o-series (fast TTFT)
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     }, { signal: abortSignal });
@@ -15148,6 +15237,11 @@ let isMultimodal = !!(imagePaths?.length);
     });
     if (abortSignal?.aborted) return;
 
+    if (response.data?.object === 'response') {
+      const answer = this.extractCustomAnswer(response.data, provider.responsePath);
+      if (answer) yield answer;
+      return;
+    }
     const answer = provider.responsePath
       ? getByPath(response.data, provider.responsePath)
       : response.data;
@@ -15520,12 +15614,17 @@ let isMultimodal = !!(imagePaths?.length);
     //    one. Shape detection is the right tool for a delta.
     if (trimmed.startsWith("data: ")) {
       if (trimmed === "data: [DONE]") return null;
+      let json;
       try {
-        const json = JSON.parse(trimmed.substring(6));
-        return this.extractFromCommonFormats(json);
+        json = JSON.parse(trimmed.substring(6));
       } catch {
         return null;
       }
+      if (json?.type === 'response.failed' || json?.type === 'response.incomplete') {
+        const reason = json.response?.error?.message ?? json.response?.incomplete_details?.reason;
+        throw new Error(reason || 'Custom Responses API request did not complete.');
+      }
+      return this.extractFromCommonFormats(json);
     }
 
     // 2. Handle raw JSON chunks (Ollama/Generic).
