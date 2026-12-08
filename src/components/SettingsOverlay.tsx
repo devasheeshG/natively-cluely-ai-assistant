@@ -25,7 +25,6 @@ import { RoomSpeakersSettings } from './settings/RoomSpeakersSettings';
 import { FollowMicDeviceSettings } from './settings/FollowMicDeviceSettings';
 import { PlansSettings } from './settings/PlansSettings';
 import { PhoneMirrorSettings } from './settings/PhoneMirrorSettings';
-import { RetrievalSettings } from './settings/RetrievalSettings';
 import { IntelligenceSettings } from './settings/IntelligenceSettings';
 import { OverlaySettings } from './settings/OverlaySettings';
 import { OverlayMockup } from './settings/OverlayMockup';
@@ -460,7 +459,6 @@ const SETTINGS_NAV_ORDER = [
     'general',
     'plans',
     'ai-providers',
-    'retrieval',
     'audio',
     'overlay',
     'calendar',
@@ -638,17 +636,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         />
     );
 
-    /* The retrieval sub-tab a deep link is asking for, captured as ONE value.
-     *
-     * It must not be derived from `activeTab` at render time. `activeTab` and
-     * the nav sequence update on DIFFERENT renders, and reading them as two
-     * independent props let a stale pair through: bumping the sequence for a
-     * plain 'retrieval' request re-applied the PREVIOUS request's 'embedding'
-     * one render before activeTab caught up, throwing away the user's sub-tab.
-     * Caught by a regression guard on 2026-09-15. Target and sequence are now
-     * written together, from `initialTab`, which is the request itself. */
-    const [retrievalRequest, setRetrievalRequest] = useState<{ tab?: 'embedding' | 'reranker'; seq: number }>({ seq: 0 });
-
     // Sync active tab when modal opens
     useEffect(() => {
         if (isOpen && initialTab) {
@@ -660,15 +647,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                this on a same-tab open would never clear and would swallow the
                user's first real tab click. */
             if (initialTab !== activeTab) suppressPanelAnimRef.current = true;
-            setActiveTab(initialTab);
-            setRetrievalRequest({
-                tab: initialTab === 'reranker' ? 'reranker'
-                    : initialTab === 'embedding' ? 'embedding'
-                        : undefined,
-                seq: initialTabSeq,
-            });
-
-
+            setActiveTab(isRetrievalTab(initialTab) ? 'general' : initialTab);
         }
         /* `initialTabSeq` is in the deps on purpose: a repeat request for the
            tab that is ALREADY active must still re-assert, because the panel
@@ -2553,18 +2532,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                     >
                                         {activeTab === 'ai-providers' && navActivePill}
                                         <FlaskConical size={16} /> {t('AI Providers')}
-                                    </button>
-                                    {/* One entry for both halves of document search. The
-                                        legacy 'embedding' and 'reranker' ids still render
-                                        here (see isRetrievalTab) so existing deep links
-                                        land on the matching sub-tab instead of a blank
-                                        content area. */}
-                                    <button
-                                        onClick={() => setActiveTab('retrieval')}
-                                        className={navItemClass(isRetrievalTab(activeTab))}
-                                    >
-                                        {isRetrievalTab(activeTab) && navActivePill}
-                                        <Boxes size={16} /> {t('Retrieval')}
                                     </button>
                                     <button
                                         onClick={() => setActiveTab('audio')}
@@ -4738,23 +4705,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
 
                             {activeTab === 'phone-mirror' && (
                                 <PhoneMirrorSettings />
-                            )}
-
-                            {isRetrievalTab(activeTab) && (
-                                /* No `key`. Keying on activeTab would remount both panels
-                                   whenever the id changed — including the 'embedding' ->
-                                   'retrieval' flip you get from clicking the sidebar item
-                                   you are ALREADY on, which discarded the user's sub-tab
-                                   and flashed skeletons for ~400ms. A mounted layout picks
-                                   up a late deep link through its own effect instead.
-
-                                   `initialTab` is passed ONLY for the legacy ids: plain
-                                   'retrieval' sends undefined, which is what tells the
-                                   layout to leave the current sub-tab alone. */
-                                <RetrievalSettings
-                                    initialTab={retrievalRequest.tab}
-                                    navSeq={retrievalRequest.seq}
-                                />
                             )}
 
                             {isIntelligenceTab(activeTab) && (

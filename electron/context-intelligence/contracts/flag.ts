@@ -105,7 +105,7 @@ const falsy = (v: string | undefined): boolean => {
 //
 // Rollback is unchanged and still a flip: set this to false, or set
 // NATIVELY_CONTEXT_INTELLIGENCE_V3=0, or persist { "enabled": false }.
-export const DEFAULT_ENABLED = true;
+export const DEFAULT_ENABLED = false;
 
 export interface FlagOverrides {
   /** Persisted user/dev setting, when the caller has SettingsManager available. */
@@ -114,26 +114,8 @@ export interface FlagOverrides {
   env?: Record<string, string | undefined>;
 }
 
-export function isContextIntelligenceV3Enabled(overrides: FlagOverrides = {}): boolean {
-  const env = overrides.env ?? process.env;
-  const raw = env[ENV_KEY];
-  if (truthy(raw)) return true;
-  if (falsy(raw)) return false;
-  if (typeof overrides.setting === 'boolean') return overrides.setting;
-
-  // The persisted opt-in, read HERE rather than expected from callers.
-  //
-  // This branch was documented in the resolution order from the beginning and
-  // was unreachable: every call site invoked this function with no arguments, so
-  // `overrides.setting` was always undefined and the only working switch was the
-  // env var. That is the F1 pattern — a documented path with no caller — inside
-  // the flag module written to end it, and it surfaced the first time anyone
-  // tried to opt in. Enabling a rollout stage must not require relaunching the
-  // app from a shell with an env var set.
-  const persisted = readPersistedSetting();
-  if (typeof persisted === 'boolean') return persisted;
-
-  return DEFAULT_ENABLED;
+export function isContextIntelligenceV3Enabled(_overrides: FlagOverrides = {}): boolean {
+  return false;
 }
 
 /**

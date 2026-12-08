@@ -1786,37 +1786,8 @@ export class ModesManager {
     }
 
     public buildRetrievedActiveModeContextBlock(query: string, transcript?: string, tokenBudget?: number, answerType?: AnswerType, excludeCustomContext?: boolean, pinnedModeId?: string, retrievalOptions?: ModeRetrievalOptions): string {
-        // Fail-closed on an empty query (HDFC leak, 2026-08-18): reference
-        // admission is pool-relative, so a queryless retrieval returns
-        // whichever chunk scores best against nothing — content the user never
-        // asked about. Every legitimate caller derives a user-originated query
-        // (retrievalQueryPolicy.ts) before reaching this choke point.
         if (!query?.trim()) return '';
-        const mode = this.resolveMode(pinnedModeId);
-        if (!mode) return '';
-
-        const result = this.modeContextRetriever.retrieve(mode, this.getReferenceFiles(mode.id), {
-            query,
-            transcript,
-            tokenBudget,
-            answerType,
-            excludeCustomContext,
-            ...retrievalOptions,
-        });
-
-        // Side-channel the normalized top-score CONFIDENCE for this call
-        // (2026-07-02) for DIAGNOSTICS only (surfaced by the debug
-        // modes:build-retrieved-context IPC). NOTE: the document-grounded
-        // false-refusal gate deliberately does NOT use this — retrieval score
-        // proved unreliable there because the forced-doc-grounding section
-        // boost inflates off-topic queries (an off-topic "FIFA World Cup?"
-        // out-scored a genuine "research questions?" on the real thesis). The
-        // gate uses OKF entity/title overlap instead (see ipcHandlers). Kept
-        // because it's honest, cheap diagnostic data. Overwritten on every
-        // call; synchronous write (no await), so no cross-question clobber.
-        this.lastRetrievalConfidence = result.topScoreConfidence ?? 0;
-
-        return result.formattedContext;
+        return this.buildActiveModeContextBlock(pinnedModeId, excludeCustomContext);
     }
 
     /** Normalized [0,1] retrieval confidence from the most recent
@@ -1863,117 +1834,7 @@ export class ModesManager {
      * never breaks. Telemetry distinguishes hybrid hits from lexical fallback.
      */
     public async buildRetrievedActiveModeContextBlockHybrid(query: string, transcript?: string, tokenBudget?: number, answerType?: AnswerType, excludeCustomContext?: boolean, pinnedModeId?: string, allowRerank?: boolean, retrievalOptions?: ModeRetrievalOptions): Promise<string> {
-        // Fail-closed on an empty query — same choke-point rule (and reason)
-        // as the sync twin above; see retrievalQueryPolicy.ts.
-        if (!query?.trim()) return '';
-        const mode = this.resolveMode(pinnedModeId);
-        if (!mode) return '';
-        const files = this.getReferenceFiles(mode.id);
-
-        // Forced document grounding (audit 2026-06-27): run HYBRID retrieval
-        // first (semantic + lexical with cross-encoder rerank), and if the
-        // hybrid path returns nothing usable (no embedder, no chunks, used
-        // fallback), merge the lexical document-identity block on top. This
-        // gives document-grounded custom modes the precision of semantic
-        // retrieval while preserving the compact identity block for broad
-        // questions like "what is this about?" — the previous code
-        // unconditionally routed to the sync path here, missing the entire
-        // semantic ranking benefit.
-        if (retrievalOptions?.forceDocumentGrounding) {
-            try {
-                const hybridResult = await this.modeContextRetriever.retrieveHybrid(
-                    mode, files, {
-                        query,
-                        transcript,
-                        tokenBudget,
-                        answerType,
-                        excludeCustomContext,
-                        allowRerank,
-                        forceDocumentGrounding: true,
-                        followUpReferentHint: retrievalOptions?.followUpReferentHint,
-                        rerankSurface: retrievalOptions?.rerankSurface,
-                        rerankDeadlineMs: retrievalOptions?.rerankDeadlineMs,
-                        rerankPoolMultiplier: retrievalOptions?.rerankPoolMultiplier,
-                        ...(retrievalOptions?.relaxed ? { topK: retrievalOptions.topK, tokenBudget: tokenBudget ?? 5200 } : {}),
-                    },
-                );
-                diagLog('ModesManager hybrid-first branch', {
-                    query,
-                    usedFallback: hybridResult?.usedFallback,
-                    usedHybrid: hybridResult?.usedHybrid,
-                    hasContext: !!hybridResult?.formattedContext,
-                    tookHybrid: !!(hybridResult && !hybridResult.usedFallback && hybridResult.formattedContext),
-                });
-                if (hybridResult && !hybridResult.usedFallback && hybridResult.formattedContext) {
-                    return hybridResult.formattedContext;
-                }
-                // Hybrid unavailable — fall back to the legacy lexical scorer
-                // (identity block included). Said plainly (F-ACC-06, 2026-11-13):
-                // this block is the legacy scorer's, not a hybrid one.
-                console.info(`[ModesManager] document-grounded retrieval is lexical-only this turn (${hybridResult?.degradedReason ?? 'no semantic arm'}); using the legacy lexical block`);
-                return this.buildRetrievedActiveModeContextBlock(
-                    query, transcript, tokenBudget, answerType, excludeCustomContext, pinnedModeId, retrievalOptions,
-                );
-            } catch (err) {
-                // Don't let a hybrid outage block a document-grounded answer.
-                console.warn('[ModesManager] hybrid forceDocumentGrounding failed, falling back to lexical:', (err as { message?: string })?.message);
-                return this.buildRetrievedActiveModeContextBlock(
-                    query, transcript, tokenBudget, answerType, excludeCustomContext, pinnedModeId, retrievalOptions,
-                );
-            }
-        }
-
-        // Telemetry: rag_query / rag_hit / rag_miss / rag_lexical_fallback.
-        let usedHybrid = false;
-        let usedFallback = false;
-        let chunkCount = 0;
-        try {
-            const { telemetryService } = require('./telemetry/TelemetryService');
-            telemetryService.track({
-                name: 'rag_query',
-                modeId: mode.id,
-                properties: { modeTemplateType: mode.templateType, fileCount: files.length, hasTranscript: Boolean(transcript) },
-            });
-        } catch { /* non-fatal */ }
-
-        try {
-            const result = await this.modeContextRetriever.retrieveHybrid(mode, files, {
-                query,
-                transcript,
-                tokenBudget,
-                answerType,
-                allowRerank,
-                ...retrievalOptions,
-            });
-            usedHybrid = result.usedHybrid;
-            usedFallback = result.usedFallback;
-            chunkCount = result.chunks?.length ?? 0;
-            if (result.formattedContext) {
-                try {
-                    const { telemetryService } = require('./telemetry/TelemetryService');
-                    telemetryService.track({
-                        name: usedHybrid ? 'rag_hit' : 'rag_lexical_fallback',
-                        modeId: mode.id,
-                        properties: { chunkCount, modeTemplateType: mode.templateType },
-                    });
-                } catch { /* non-fatal */ }
-                return result.formattedContext;
-            }
-            // Empty hybrid result — fall through to lexical so we still try.
-        } catch (err) {
-            console.warn('[ModesManager] hybrid retrieval failed, falling back to lexical:', (err as Error)?.message);
-        }
-
-        const lexical = this.buildRetrievedActiveModeContextBlock(query, transcript, tokenBudget, answerType, excludeCustomContext, pinnedModeId, retrievalOptions);
-        try {
-            const { telemetryService } = require('./telemetry/TelemetryService');
-            telemetryService.track({
-                name: lexical ? 'rag_lexical_fallback' : 'rag_miss',
-                modeId: mode.id,
-                properties: { modeTemplateType: mode.templateType, fileCount: files.length },
-            });
-        } catch { /* non-fatal */ }
-        return lexical;
+        return this.buildRetrievedActiveModeContextBlock(query, transcript, tokenBudget, answerType, excludeCustomContext, pinnedModeId, retrievalOptions);
     }
 
     /**
@@ -2071,32 +1932,16 @@ export class ModesManager {
             parts.push(`<active_mode_custom_instructions format="json">\n${encodeModeContextPayload({ content: summaryCustom })}\n</active_mode_custom_instructions>`);
         }
 
-        const includeReferenceSnippets = options?.includeReferenceSnippets !== false;
-        if (includeReferenceSnippets) {
-            try {
-                const result = this.modeContextRetriever.retrieve(mode, this.getReferenceFiles(mode.id), {
-                    query: options?.query ?? '',
-                    transcript: options?.transcript ?? '',
-                    tokenBudget: options?.tokenBudget ?? 1200,
-                });
-                if (result?.formattedContext) {
-                    parts.push(result.formattedContext);
-                }
-            } catch (err) {
-                console.warn('[ModesManager] summary-safe retrieval failed (non-fatal):', (err as Error)?.message);
-            }
-        }
-
         return parts.length > 0 ? '\n' + parts.join('\n\n') + '\n' : '';
     }
 
-    public buildActiveModeContextBlock(): string {
-        const mode = this.getActiveMode();
+    public buildActiveModeContextBlock(pinnedModeId?: string, excludeCustomContext = false): string {
+        const mode = this.resolveMode(pinnedModeId);
         if (!mode) return '';
 
         const parts: string[] = [];
 
-        if (mode.customContext.trim()) {
+        if (!excludeCustomContext && mode.customContext.trim()) {
             parts.push(`<active_mode_custom_instructions format="json">\n${encodeModeContextPayload({ content: mode.customContext.trim() })}\n</active_mode_custom_instructions>`);
         }
 

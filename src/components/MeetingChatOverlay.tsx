@@ -313,7 +313,7 @@ const MeetingChatOverlay: React.FC<MeetingChatOverlayProps> = ({
                 if (!isThisMeeting(data)) return;   // F-122
                 console.error('[MeetingChat] RAG stream error:', data.error);
                 setMessages(prev => prev.filter(msg => msg.id !== assistantMessageId));
-                setErrorMessage("Couldn't get a response. Please try again.");
+                setErrorMessage(data.error || "Couldn't get a response. Please try again.");
                 setChatState('error');
                 streamBuffer.reset();
                 tokenCleanup?.();

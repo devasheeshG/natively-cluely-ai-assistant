@@ -309,7 +309,6 @@ const HelpPane: React.FC<{
     const calendarClip = clip('calendar');
     const speechClip = clip('speech');
     const modelClip = clip('model');
-    const retrievalClip = clip('retrieval');
     const phoneClip = clip('phone');
     const modesClip = clip('modes');
     const profileClip = clip('profile');
@@ -1081,37 +1080,11 @@ const HelpPane: React.FC<{
 
         // ── Under the hood ──
         {
-            id: 'retrieval',
-            group: 'engine',
-            icon: <ListOrdered size={20} />,
-            title: t('Embeddings and rerankers'),
-            description: t('How Natively finds the right passage in your documents.'),
-            keywords: 'retrieval rag embedding reranker voyage jina hugging face local index documents',
-            body: (
-                <>
-                    {retrievalClip && <HelpClip clip={retrievalClip} label={retrievalClip.label} />}
-                    <p>
-                        When you ask, the embedding model finds candidate passages in your documents, such as a mode's reference files,
-                        and the reranker picks the ones that answer. Choose both in <HelpPath parts={['Retrieval']} />, separately from
-                        your AI model.
-                    </p>
-                    <HelpDefinitions
-                        items={[
-                            { term: 'Hosted', detail: 'Providers such as Natively API, Voyage AI, OpenAI or Jina AI. The text being searched is sent to that provider.' },
-                            { term: 'On this device', detail: 'Local Embeddings and Local Reranker come with Natively; more models download from Hugging Face. Nothing leaves this computer.' },
-                            { term: 'Fall back to the local reranker', detail: 'If a hosted reranker fails, reranking happens on this device instead.' },
-                        ]}
-                    />
-                    <p>Changing the embedding model re-indexes your files.</p>
-                </>
-            ),
-        },
-        {
             id: 'intelligence',
             group: 'engine',
             icon: <Brain size={20} />,
-            title: t('Skills and memory'),
-            description: t('Instructions the chat follows, and what Natively remembers.'),
+            title: t('Skills and answers'),
+            description: t('Instructions the chat follows, and how Natively writes answers.'),
             keywords: 'intelligence skills slash memory long-term about you speaker labels diagrams calibration provider performance',
             body: (
                 <>
@@ -1120,7 +1093,6 @@ const HelpPane: React.FC<{
                         items={[
                             { term: 'Skills', detail: 'Instructions the chat follows. Start a message with /name or $name to use one.' },
                             { term: 'Notes & answers', detail: 'How notes are written: meeting type, speaker labels, diagrams and charts.' },
-                            { term: 'Memory', detail: 'Key points kept from meetings, search across past meetings, and chat history. Long-term memory is in beta.' },
                             { term: 'Provider performance', detail: 'Learns how fast each provider answers from normal use. Run calibration measures it now, with small requests on your API key.' },
                         ]}
                     />

@@ -21,9 +21,8 @@ import { buildNotesInputs, type NotesInputs } from './services/meeting/notesInpu
 import { buildV2FallbackPrompts, parseV2SummaryResponse, v2NotesHaveContent } from './services/meeting/v2FallbackNotes';
 import { MeetingMemoryService, buildPersistedMeetingMemory } from './intelligence/MeetingMemoryService';
 import type { MeetingMemoryProvenanceTelemetry } from './intelligence/MeetingMemoryService';
-import { LongTermMemoryService } from './intelligence/memory/LongTermMemoryService';
 import { isIntelligenceFlagEnabled } from './intelligence/intelligenceFlags';
-import { recordAttribution, hindsightModeFor } from './intelligence/IntelligenceAttribution';
+import { recordAttribution } from './intelligence/IntelligenceAttribution';
 import { telemetryService } from './services/telemetry/TelemetryService';
 import type { ProviderDataScopePolicy } from './llm/ProviderRouter';
 import { LiveMeetingJournal, type LiveJournalSnapshot, type MeetingRecoveryMeta } from './services/meeting/LiveMeetingJournal';
@@ -1280,7 +1279,6 @@ export class MeetingPersistence {
         // ATTRIBUTION (task Phase 3/9): prove the post-meeting memory pipeline ran.
         let _meetingMemoryRecorded = false;
         let _meetingMemoryCounts: ({ topics: number; decisions: number; actionItems: number; entities: number } & Partial<MeetingMemoryProvenanceTelemetry>) | null = null;
-        let _hindsightRetainQueued = false;
         try {
             telemetryService.track({
                 name: 'post_call_summary_started',
@@ -1977,49 +1975,6 @@ export class MeetingPersistence {
             // After the folder rules, so a connector rule for one folder sees this meeting in it.
             }, generationSucceeded ? () => this.connectorsNotesReady(meetingId) : undefined);
 
-            // HINDSIGHT POST-MEETING RETAIN (Phase 13 wiring, behind
-            // hindsight_post_meeting_retain_enabled). After the meeting is persisted
-            // locally, ASYNC-retain its summary into long-term memory IF Hindsight is
-            // configured. LongTermMemoryService.fromFlags returns a NoopMemoryProvider
-            // unless hindsight_memory is ALSO on AND a baseUrl is configured AND the
-            // optional @vectorize-io/hindsight-client is installed — so with no server
-            // this is a guaranteed no-op (the app works fully without Hindsight). retain
-            // is async/queued (never blocks). Scope tags enforce per-user/org isolation.
-            // Runs in the already-background processAndSaveMeeting worker.
-            try {
-                // Config from HindsightManager (settings OR env) so this works in a packaged
-                // build, not just when HINDSIGHT_BASE_URL is exported in a dev shell.
-                const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-                const _hm = HindsightManager.getInstance();
-                const hsCfg = _hm.getHindsightConfig();
-                // Skip a known-down server (cached health) — don't queue a retain that
-                // can't land (2026-06-14 fix). Skip a failed-generation summary too
-                // (2026-07-25, RC8-adjacent context-rebuild fix, non-negotiable rule 13):
-                // this condition previously never checked summaryStatus, so a summary
-                // whose generation failed (meetingData.summaryStatus === 'failed',
-                // computed one line above) could still be queued into Hindsight as if
-                // it were a validated, committed fact — see
-                // docs/context-rebuild/02_INGESTION_AND_STORAGE_AUDIT.md §C.1.
-                if (isIntelligenceFlagEnabled('hindsightPostMeetingRetain') && hsCfg && _hm.isAvailable()
-                    && meetingData.summaryStatus !== 'failed') {
-                    const ltm = LongTermMemoryService.fromFlags({ hindsight: hsCfg });
-                    if (ltm.enabled) {
-                        const summaryText = summaryData?.schemaVersion === 3 && Array.isArray(summaryData?.tldr)
-                            ? summaryData.tldr.join('\n')
-                            : (typeof summaryData?.overview === 'string'
-                                ? summaryData.overview
-                                : JSON.stringify(summaryData?.keyPoints ?? []));
-                        // Per-install scope id (isolates two installs sharing one Cloud
-                        // account); mode tag scopes by meeting mode.
-                        ltm.retainMeetingSummary(meetingId, summaryText, { userId: _hm.localUserId(), meetingId }, modeSnapshot?.templateType);
-                        _hindsightRetainQueued = true;
-                        console.log('[Hindsight] queued post-meeting summary retain', { meetingId, provider: ltm.providerName });
-                    }
-                }
-            } catch (hsErr) {
-                console.warn('[Hindsight] post-meeting retain skipped (non-fatal):', (hsErr as any)?.message);
-            }
-
             // Metadata was already snapshotted before session.reset() — nothing to clear here.
 
             // Notify Frontend to refresh list.
@@ -2035,26 +1990,14 @@ export class MeetingPersistence {
             // ATTRIBUTION: one record proving which post-meeting memory layers ran on save
             // (bug #4: MeetingMemoryService + Hindsight retain not previously evidenced).
             try {
-                const _hmEnabled = isIntelligenceFlagEnabled('hindsightMemory') && isIntelligenceFlagEnabled('hindsightPostMeetingRetain');
-                let _hsConfigured = false; let _hsAvailable = false;
-                try {
-                    const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-                    const _hm2 = HindsightManager.getInstance();
-                    _hsConfigured = Boolean(_hm2.getHindsightConfig());
-                    _hsAvailable = _hsConfigured && _hm2.isAvailable();
-                } catch { /* attribution only */ }
                 recordAttribution({
                     answer_type: 'meeting_summary',
                     mode: modeSnapshot?.templateType || 'meeting',
                     surface: 'meeting',
                     meeting_memory_used: isIntelligenceFlagEnabled('meetingMemoryV2'),
                     meeting_memory_record_used: _meetingMemoryRecorded,
-                    hindsight_enabled: _hmEnabled,
-                    hindsight_mode: hindsightModeFor({ memoryFlagOn: isIntelligenceFlagEnabled('hindsightMemory'), configured: _hsConfigured, available: _hsAvailable }),
-                    hindsight_retain_queued: _hindsightRetainQueued,
                 });
                 if (_meetingMemoryCounts) {
-                    console.log('[MeetingMemoryV2] structured memory persisted', { meetingId, ..._meetingMemoryCounts, hindsightRetainQueued: _hindsightRetainQueued });
                 }
             } catch { /* attribution never breaks persistence */ }
 

@@ -2629,7 +2629,6 @@ const SCOPE_ROWS = [
     { key: 'screenshots' as const,       labelKey: 'Screenshots',         Icon: Image },
     { key: 'reference_files' as const,   labelKey: 'Reference files',     Icon: FileText },
     { key: 'profile_history' as const,   labelKey: 'Profile history',     Icon: User },
-    { key: 'embeddings' as const,        labelKey: 'Cloud embeddings',    Icon: Boxes },
     { key: 'post_call_summary' as const, labelKey: 'Post-call summaries', Icon: ClipboardList },
 ];
 
@@ -3372,7 +3371,6 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
     onToggleAiLangDropdown,
     onSelectAiLanguage,
     aiLangDropdownRef,
-    onNavigate,
 }) => {
     const t = useT();
     // Mirrors document.documentElement[data-theme] through the shared
@@ -5435,7 +5433,6 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                 at the top on purpose: a credential-store conflict is an alarm
                 about what the panel is showing you, not advice about a setting
                 inside it. */}
-            <LightweightEmbeddingNotice onOpenEmbeddings={onNavigate ? () => onNavigate('embedding') : undefined} />
 
             <div className="aip-card p-5 flex items-center justify-between gap-4">
                     <div className="min-w-0">
@@ -6692,7 +6689,7 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                                 Telling that user nothing is installed sends them
                                 to fix something that is not broken. */}
                             <div className="text-xs aip-muted">
-                                {t('No model here can generate text yet. Embedding models, such as the one Natively uses for retrieval, cannot chat. Run `ollama pull qwen2.5:3b` to add one.')}
+                                {t('No model here can generate text yet. Embedding models cannot chat. Run `ollama pull qwen2.5:3b` to add one.')}
                             </div>
                         </div>
                     )}

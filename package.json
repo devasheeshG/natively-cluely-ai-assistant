@@ -1,6 +1,6 @@
 {
   "name": "natively",
-  "version": "3.3.3",
+  "version": "3.3.4",
   "main": "dist-electron/electron/main.js",
   "engines": {
     "node": ">=22.13.0"
@@ -300,8 +300,6 @@
         "from": "resources/models/",
         "to": "models/",
         "filter": [
-          "Xenova/ms-marco-MiniLM-L-6-v2/**",
-          "Xenova/multilingual-e5-small/**",
           "pipecat-ai/**",
           "auto-answer-decider/manifest.json",
           "auto-answer-decider/tokenizer/**"
@@ -497,7 +495,6 @@
     "zod": "^4.6.5"
   },
   "optionalDependencies": {
-    "@vectorize-io/hindsight-client": "^0.8.6",
     "sqlite-vec-darwin-arm64": "^0.1.9",
     "sqlite-vec-darwin-x64": "^0.1.9",
     "sqlite-vec-windows-x64": "^0.1.9"

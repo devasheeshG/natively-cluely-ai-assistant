@@ -1389,7 +1389,7 @@ export class LLMHelper {
     if (/<active_design\b/.test(message)) scopes.push('transcript');
     // What was said in the meeting, handed to a drawing of the conversation
     // (withMeetingSpeechForDiagramTurn): the transcript itself.
-    if (/<conversation_so_far>/.test(message)) scopes.push('transcript');
+    if (/<(?:conversation_so_far|recent_transcript)\b/i.test(message)) scopes.push('transcript');
     return [...new Set(scopes)];
   }
 
@@ -16470,6 +16470,7 @@ let isMultimodal = !!(imagePaths?.length);
       systemPrompt: request.systemPrompt,
       userPrompt: request.userPrompt,
       imagePaths: Object.freeze([...request.imagePaths]),
+      historyImagePaths: Object.freeze([...(request.historyImagePaths ?? [])]),
     });
     // The ladder decides WHO answers; request.selection stays the record of who
     // the user picked (the `done` event and the terminal outcome still report

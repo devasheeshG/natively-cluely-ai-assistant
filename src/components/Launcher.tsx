@@ -13,7 +13,6 @@ import { noteUpcomingEvents, warmCalendarSnapshot } from '../lib/calendarSnapsho
 import { plainMeetingTitle } from '../lib/codingAnswer.mjs';
 import MeetingDetails from './MeetingDetails';
 import TopSearchPill from './TopSearchPill';
-import GlobalChatOverlay from './GlobalChatOverlay';
 import { motion, AnimatePresence, useReducedMotion, type TargetAndTransition, type Variants } from 'framer-motion';
 import { FeatureSpotlight } from './FeatureSpotlight';
 import './LauncherCta.css';
@@ -144,8 +143,6 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
     }, []);
 
     // Global search state (for AI chat overlay)
-    const [isGlobalChatOpen, setIsGlobalChatOpen] = useState(false);
-    const [submittedGlobalQuery, setSubmittedGlobalQuery] = useState('');
 
     const [showModesOnboarding, setShowModesOnboarding] = useState(false);
     const [showProfileOnboarding, setShowProfileOnboarding] = useState(false);
@@ -423,7 +420,7 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
     // Notify parent if we are on the main launcher list view; also feed the
     // orchestrator's homepage-mounted clock.
     useEffect(() => {
-        const isMain = !selectedMeeting && !isGlobalChatOpen;
+        const isMain = !selectedMeeting;
         if (onPageChange) onPageChange(isMain);
         if (isMain) {
             emitOrchestratorEvent({ type: 'launcher:mounted' });
@@ -432,7 +429,7 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
         }
         // Cleanup on unmount: ensure unmount is fired
         return () => emitOrchestratorEvent({ type: 'launcher:unmounted' });
-    }, [selectedMeeting, isGlobalChatOpen, onPageChange]);
+    }, [selectedMeeting, onPageChange]);
 
     const handleOpenMeeting = async (meeting: Meeting) => {
         setSelectedMomentMs(null);
@@ -465,10 +462,9 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
     // Stable identity: MeetingDetails re-subscribes its Esc listener whenever
     // onBack changes, which was every Launcher render.
     const handleBack = useCallback(() => {
-        if (isGlobalChatOpen) return;
         setSelectedMeeting(null);
         setSelectedMomentMs(null);
-    }, [isGlobalChatOpen]);
+    }, []);
     // Open a search hit BY ID at the moment it was said. The hit may be older than
     // the 50 meetings this list holds, so it is fetched directly rather than looked
     // up in `meetings`. Returns false when it cannot be opened (caller falls back).
@@ -497,12 +493,10 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
         else if (request.kind === 'home') {
             setSelectedMeeting(null);
             setSelectedMomentMs(null);
-            setIsGlobalChatOpen(false);
         }
         else if (request.kind === 'reminder-draft') {
             setSelectedMeeting(null);
             setSelectedMomentMs(null);
-            setIsGlobalChatOpen(false);
             setReminderDraftRequest({ event: request.event, kind: request.draftKind, seq: request.seq });
         }
         else void openMeetingAtMoment(request.id);
@@ -672,53 +666,8 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
                 <TopSearchPill
                     meetings={meetings}
                     openRequest={searchOpenRequest}
-                    onAIQuery={(query) => {
-                        analytics.trackCommandExecuted('ai_query_search');
-                        emitOrchestratorEvent({ type: 'turn:done', surface: 'chat' });
-                        setSubmittedGlobalQuery(query);
-                        setIsGlobalChatOpen(true);
-                    }}
-                    onLiteralSearch={(query) => {
-                        analytics.trackCommandExecuted('literal_search');
-                        emitOrchestratorEvent({ type: 'turn:done', surface: 'chat' });
-                        // GLOBAL SEARCH V2 (Phase 9): real local-DB literal search behind
-                        // global_search_v2_enabled. When enabled and there's a match, open
-                        // the top-ranked meeting directly. Otherwise fall back to the
-                        // existing AI-query behavior (preserved). The backend returns
-                        // { enabled:false } when the flag is off, so this is a pure no-op then.
-                        // The handler stays synchronous (prop is `(q) => void`); the await
-                        // runs in an inner IIFE so we never return a floating Promise to the
-                        // event-handler prop.
-                        const runFallback = () => {
-                            setSubmittedGlobalQuery(query);
-                            setIsGlobalChatOpen(true);
-                        };
-                        void (async () => {
-                            try {
-                                const resp = await window.electronAPI.searchGlobalMeetings?.(query);
-                                if (resp?.enabled && Array.isArray(resp.results)) {
-                                    // Best hit that is a real meeting (long-term-memory hits
-                                    // carry a synthetic id), opened at the matching line.
-                                    const top = resp.results.find((r: any) => typeof r?.meetingId === 'string' && !r.meetingId.startsWith('hindsight:'));
-                                    if (top && await openMeetingAtMoment(top.meetingId, top.timestampMs)) {
-                                        analytics.trackCommandExecuted('open_meeting_from_search');
-                                        return;
-                                    }
-                                }
-                            } catch (_) { /* fall through to AI query */ }
-                            runFallback();
-                        })();
-                    }}
-                    onOpenMeeting={(meetingId) => {
-                        const meeting = meetings.find(m => m.id === meetingId);
-                        if (meeting) {
-                            handleOpenMeeting(meeting);
-                            analytics.trackCommandExecuted('open_meeting_from_search');
-                            return;
-                        }
-                        // A long-term memory can link to a meeting older than the 50
-                        // this list holds — open that one by id.
-                        void openMeetingAtMoment(meetingId).then((opened) => {
+                    onOpenMeeting={(meetingId, timestampMs) => {
+                        void openMeetingAtMoment(meetingId, timestampMs).then(opened => {
                             if (opened) analytics.trackCommandExecuted('open_meeting_from_search');
                         });
                     }}
@@ -1415,16 +1364,6 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
                     </motion.div>
                 )}
             </AnimatePresence>
-
-            {/* Global Chat Overlay */}
-            <GlobalChatOverlay
-                isOpen={isGlobalChatOpen}
-                onClose={() => {
-                    setIsGlobalChatOpen(false);
-                    setSubmittedGlobalQuery('');
-                }}
-                initialQuery={submittedGlobalQuery}
-            />
 
         </div >
     );

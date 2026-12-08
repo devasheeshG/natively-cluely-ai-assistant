@@ -18,12 +18,7 @@
 //     --platform is only needed for an already-unpacked --dir output that has
 //     neither wrapper, since detection has nothing to look at in that case.
 //
-// Exit code 1 on any missing required asset — including the bundled reranker:
-// REQUIRED_MODEL_FILES below lists all four of its files, so a package missing
-// the reranker FAILS this gate. (Stale-comment fix 2026-08-13: this header
-// previously claimed the reranker was "OPTIONAL … intentionally NOT checked
-// here", contradicting the list 20 lines down; the reranker download provider
-// lazy-download path exists only as a dev/self-heal fallback.)
+// Exit code 1 on any missing required asset.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,26 +39,8 @@ const PARAKEET_ANE_HELPER = `${disguiseNames.darwin}-parakeet`;
 
 // Required packaged model files (the source of truth for the local fallback stack).
 const REQUIRED_MODEL_FILES = [
-  // The bundled cross-encoder. ms-marco replaced bge-reranker-base on
-  // 2026-09-04: bge measured WORSE than no reranker at all (MRR 0.7558 against
-  // a 0.8368 baseline) while costing 283MB, where ms-marco is +0.0320 at 24MB
-  // and 211ms. docs/reranker-benchmark-2026-09-04.md
-  'Xenova/ms-marco-MiniLM-L-6-v2/config.json',
-  'Xenova/ms-marco-MiniLM-L-6-v2/tokenizer.json',
-  'Xenova/ms-marco-MiniLM-L-6-v2/tokenizer_config.json',
-  'Xenova/ms-marco-MiniLM-L-6-v2/onnx/model_quantized.onnx',
-
   'pipecat-ai/smart-turn-v3/manifest.json',
   'pipecat-ai/smart-turn-v3/smart-turn-v3.1-cpu.onnx',
-
-  // multilingual-e5-small — the default bundled embedder since 2026-09-22
-  // (electron/rag/bundledLocalEmbedding.ts). A release must never ship without it.
-  'Xenova/multilingual-e5-small/manifest.json',
-  'Xenova/multilingual-e5-small/config.json',
-  'Xenova/multilingual-e5-small/tokenizer.json',
-  'Xenova/multilingual-e5-small/tokenizer_config.json',
-  'Xenova/multilingual-e5-small/special_tokens_map.json',
-  'Xenova/multilingual-e5-small/onnx/model_quantized.onnx',
 ];
 
 // Required dependency directories in node_modules.

@@ -821,7 +821,17 @@ function readSettingOverride(key: IntelligenceFlagKey): boolean | null {
  * Resolve a single intelligence flag. env override wins, then settings opt-in,
  * then the flag's documented default. Never throws.
  */
+// This distribution keeps meeting context in its own session and uses lexical UI search.
+const REMOVED_RETRIEVAL_FLAGS = new Set<IntelligenceFlagKey>([
+  'hindsightMemory', 'hindsightLiveRecall', 'hindsightPostMeetingRetain',
+  'meetingMemoryV2', 'ragConfidenceGate', 'ragLocalRerank', 'ragRrfFusion', 'ragSpeculativeRerank',
+  'extensionRerankers', 'okfHybridRetrieval', 'okfProfileHybridRetrieval',
+  'okfKnowledgePacks', 'okfProfilePacks', 'contextOsMemorySafetyEnabled',
+  'contextOsEvidencePackEnabled', 'contextOsMultiFamilyEvidenceEnabled',
+]);
+
 export function isIntelligenceFlagEnabled(key: IntelligenceFlagKey): boolean {
+  if (REMOVED_RETRIEVAL_FLAGS.has(key)) return false;
   const env = readEnvOverride(key);
   if (env === 'on') return true;
   if (env === 'off') return false;

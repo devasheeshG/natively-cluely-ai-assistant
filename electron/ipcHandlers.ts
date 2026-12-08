@@ -12,7 +12,7 @@ import { setOpenAtLogin, getOpenAtLogin } from './utils/windowsTaskbarPolicy';
 import { normalizeMeetingSurface } from './utils/meetingSurface';
 import { isDeletableScreenshotPath } from './utils/screenshotPathPolicy';
 import { openInNotepadBlockReason, resumeBlockReason } from './services/meeting/meetingResume';
-import { chatAttachmentImages } from './services/meeting/chatAttachments';
+import { ChatAttachmentStore, chatAttachmentImages, materializeChatPreviews } from './services/meeting/chatAttachments';
 import { usageWithUnsentAttachments } from './services/meeting/chatAttachmentMetadata';
 import { micSettingsUri } from '../src/lib/micPermissionPolicy.mjs';
 import { resolveMacScreenStatus } from '../src/lib/permissionAttentionPolicy.mjs';
@@ -148,7 +148,7 @@ import { PiLatencyTrace, tracerNow } from './services/telemetry/PiLatencyTracer'
 import { beginTrace, commitTrace } from './intelligence/IntelligenceTrace';
 import { ProfileTreeService } from './intelligence/ProfileTreeService';
 import { isIntelligenceFlagEnabled, getSourceOwnerEnforcementStage } from './intelligence/intelligenceFlags';
-import { recordAttribution, hindsightModeFor, type AttributionInput } from './intelligence/IntelligenceAttribution';
+import { recordAttribution, type AttributionInput } from './intelligence/IntelligenceAttribution';
 import { routeContext, isBackwardLookingQuery } from './intelligence/ContextRouter';
 import { SearchOrchestrator, bestTranscriptLinePerMeeting, type SearchCandidate } from './intelligence/SearchOrchestrator';
 import { CHAT_MODE_PROMPT } from './llm/prompts';
@@ -270,7 +270,6 @@ const DIRECT_ASSIST_REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const DIRECT_ASSIST_MAX_CURRENT_REQUEST_CHARS = 100_000;
 const DIRECT_ASSIST_MAX_CONTEXT_FIELD_CHARS = 200_000;
 const DIRECT_ASSIST_MAX_HISTORY_TURNS = 64;
-const DIRECT_ASSIST_HISTORY_IMAGES = 5;
 const DIRECT_ASSIST_MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const DIRECT_ASSIST_IMAGE_MIMES: Readonly<Record<string, string>> = Object.freeze({
   '.png': 'image/png',
@@ -3450,12 +3449,10 @@ export function initializeIpcHandlers(appState: AppState): void {
               user: composed.user,
               extra: { v3Sections: composed.sections ?? null, hasImages: (imagePaths?.length ?? 0) > 0 },
             });
-            const earlierImages = !imagePaths?.length && /\b(screenshots?|images?|pictures?|files?|read back)\b/i.test(v3Question)
-              ? latestMeetingImages(v3ConversationKey)
-              : undefined;
+            const earlierImages = latestMeetingImages(v3ConversationKey);
             const v3Stream = llmHelper.streamChatWithOutcome(
               composed.user,
-              imagePaths?.length ? imagePaths : earlierImages,
+              mergeChatImages(imagePaths, earlierImages),
               undefined,
               v3SystemPrompt,
               true,   // ignoreKnowledgeMode — V3 owns evidence; legacy injection must not re-enter
@@ -3943,7 +3940,8 @@ export function initializeIpcHandlers(appState: AppState): void {
         // cheap in-memory read regardless of whether `context` is set.
         let autoContextSnapshot: string | undefined;
         try {
-          const snap = intelligenceManager.getFormattedContext(100);
+          const snap = appState.getIsMeetingActive() && isOverlaySender(appState, senderId)
+            ? intelligenceManager.getFormattedSpeech(Number.POSITIVE_INFINITY) : '';
           if (snap && snap.trim().length > 0) autoContextSnapshot = snap;
         } catch (ctxErr) {
           console.warn('[IPC] Failed to capture pre-turn context:', ctxErr);
@@ -4076,7 +4074,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           const _hasLiveTranscript = Boolean(intelligenceManager.getFormattedContext(100)?.trim());
           const _hasProfileFacts = _hasProfileFactsForTurn;
           const _hasMeetingRag = Boolean(false); // meeting_rag is gated by chat:sendMessage IPC, not in this path
-          const _hasLongTermMemory = Boolean(isIntelligenceFlagEnabled('hindsightLiveRecall') && isIntelligenceFlagEnabled('hindsightMemory'));
+          const _hasLongTermMemory = false;
           // Evidence-execution-repair (2026-07-11): resolve an explicit source
           // switch ONCE, before the contract is built, so "according to the
           // JD" / "based only on my résumé" / "return to the thesis" are
@@ -5271,108 +5269,6 @@ export function initializeIpcHandlers(appState: AppState): void {
           } catch { /* attribution only */ }
         }
 
-        // HINDSIGHT LIVE RECALL (the deferred last step, behind hindsight_live_recall_enabled).
-        // Surface cross-meeting long-term memory INTO the live answer — but ONLY for
-        // genuinely BACKWARD-LOOKING questions ("what did we discuss last time about X?",
-        // "did we cover the pricing objection before?"). isBackwardLookingQuery gates this,
-        // so a normal/coding/identity/sales question NEVER calls recall → ZERO added latency
-        // on the vast majority of answers. Hard 800ms timeout (AbortController+Promise.race
-        // in the adapter): on timeout/empty/error it returns [] and the answer proceeds
-        // WITHOUT memory — never blocks, never throws. Skipped for coding/safety answers.
-        // Config from HindsightManager (settings OR env) so live recall works in a packaged
-        // build. Resolved up-front so the gate itself depends on a configured server, not env.
-        const { HindsightManager: _HM } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-        const _liveHsCfg = _HM.getInstance().getHindsightConfig();
-        // ATTRIBUTION: classify Hindsight HONESTLY for this answer (task hard rules 9-12).
-        const _hsMemoryOn = isIntelligenceFlagEnabled('hindsightMemory');
-        _attr.hindsight_enabled = _hsMemoryOn && isIntelligenceFlagEnabled('hindsightLiveRecall');
-        _attr.hindsight_mode = hindsightModeFor({
-          memoryFlagOn: _hsMemoryOn,
-          configured: Boolean(_liveHsCfg),
-          available: Boolean(_liveHsCfg) && _HM.getInstance().isAvailable(),
-        });
-        // isAvailable() = configured AND a recent health-check passed (cached ~30s, primed
-        // at startup). Short-circuit a known-down server so the live answer NEVER pays the
-        // 800ms recall timeout when Hindsight is unreachable (2026-06-14 fix).
-        //
-        // OKF Phase 1 (F6 fix, docGroundedStrictIsolation): document-grounded
-        // custom modes must NEVER let Hindsight substitute for missing document
-        // evidence. Previously Hindsight facts were merged into `context`
-        // unconditionally, and on a retrieval miss (modeContextBlock empty)
-        // LLMHelper's combinedContext fallback would ship them under the
-        // generic CONTEXT: header as if they were document truth. Gating the
-        // recall call itself at the source is simpler and more robust than
-        // trying to strip it back out downstream.
-        const _isDocGroundedTurn = manualActiveMode?.documentGroundedCustomModeActive === true;
-        // Full-JIT source-owner law (§8): Hindsight is non-authoritative long-term
-        // memory. It is blocked for reference-file / profile / unknown owners and
-        // permitted only as low-trust background for `mixed`/`transcript`. When no
-        // ownership was resolved (manualOwnership null — plain chat, no custom-mode
-        // source contract) the legacy meeting-recall use case is preserved.
-        const _hindsightOwnerAllows = (manualOwnership && !_ownerEnforcementOff)
-          ? (manualOwnership.owner === 'mixed' || manualOwnership.owner === 'transcript')
-          : true;
-        // CONTEXT OS (Phase 7): the contract's memoryReadPolicy must also allow
-        // Hindsight. Null contract → legacy decision alone. Narrowing only.
-        const _contractAllowsHindsight = turnContract ? turnContract.memoryReadPolicy.allowHindsight : true;
-        if (!isCodingChat && !isContractEnforced
-            && _contractAllowsHindsight
-            && !(_isDocGroundedTurn && isIntelligenceFlagEnabled('docGroundedStrictIsolation'))
-            && _hindsightOwnerAllows
-            && isIntelligenceFlagEnabled('hindsightLiveRecall')
-            && isIntelligenceFlagEnabled('hindsightMemory')
-            && _liveHsCfg
-            && _HM.getInstance().isAvailable()
-            && typeof message === 'string'
-            && isBackwardLookingQuery(message)) {
-          try {
-            const { LongTermMemoryService } = require('./intelligence/memory/LongTermMemoryService') as typeof import('./intelligence/memory/LongTermMemoryService');
-            const ltm = LongTermMemoryService.fromFlags({ hindsight: { ..._liveHsCfg, timeoutMs: 800 } });
-            if (ltm.enabled) {
-              const t0 = Date.now();
-              const memories = await ltm.recallRelevantMemory(message, { userId: _HM.getInstance().localUserId() }, { timeoutMs: 800, maxResults: 5 });
-              const recallMs = Date.now() - t0;
-              const facts = memories.map((m) => m?.text?.trim()).filter(Boolean) as string[];
-              if (facts.length > 0) {
-                // CONTEXT OS (Phase 10, 2026-07-10): when the turn contract
-                // exists, render the PROVENANCE-TAGGED memory block (per-fact
-                // source kind + id + confidence + validated flag, referent-only
-                // purpose) instead of bare bullets, so a recalled fact is
-                // distinguishable from a generated one. Legacy block otherwise.
-                let memBlock = '';
-                if (turnContract) {
-                  try {
-                    const { toRecalledMemoryEvidence, renderHindsightRecallBlock } = require('./intelligence/context-os') as typeof import('./intelligence/context-os');
-                    memBlock = renderHindsightRecallBlock(toRecalledMemoryEvidence(memories, turnContract));
-                  } catch { memBlock = ''; }
-                }
-                if (!memBlock) {
-                  memBlock = `<long_term_memory trust="low" authority="non_authoritative">\nThese memories are from prior meetings, may be incomplete, and must not override current sources. Use only if they help answer the question; ignore if irrelevant.\n${facts.map((f) => `- ${f}`).join('\n')}\n</long_term_memory>`;
-                }
-                context = context ? `${memBlock}\n\n${context}` : memBlock;
-                _attr.hindsight_recall_used = true;
-                _attr.hindsight_recall_count = facts.length;
-              }
-              // Record real recall latency + empty-rate into the metrics registry
-              // (was dead code with 0 callers — code-review M1). Cheap, content-free.
-              try {
-                const { intelligenceMetrics } = require('./intelligence/IntelligenceMetrics') as typeof import('./intelligence/IntelligenceMetrics');
-                intelligenceMetrics.timing('hindsight_recall_ms', recallMs);
-                intelligenceMetrics.rate('memory_recall_empty_rate', facts.length === 0);
-              } catch { /* metrics never affect the answer */ }
-              // Content-free debug line (counts/timing only), gated behind the trace flag
-              // so it stays quiet by default (the iTrace context note below is the durable
-              // record). Only fires on a real recall (flag on + backward query + server up).
-              if (isIntelligenceFlagEnabled('trace')) {
-                console.log('[HindsightLiveRecall]', { ms: recallMs, facts: facts.length, injected: facts.length > 0 });
-              }
-              iTrace.noteContext({ source: 'hindsight_recall', trustLevel: 'medium', requested: true, retrieved: facts.length > 0, included: facts.length > 0, reason: 'live_backward_recall' });
-            }
-          } catch (recallErr: any) {
-            console.warn('[HindsightLiveRecall] skipped (non-fatal):', recallErr?.message);
-          }
-        }
-
         // OKF Profile Intelligence — Phase 2 (2026-07-02): additive profile card
         // evidence. Fail-closed by construction — retrieveProfileEvidence returns
         // NOTHING unless it is handed an explicit AnswerPlan whose
@@ -5790,7 +5686,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           // stream's own controller so a later turn cannot inherit it.
           const _manualAnswerArgs: StreamChatArgs = [
             message,
-            imagePaths,
+            mergeChatImages(imagePaths, options?.skipSystemPrompt ? undefined : latestMeetingImages(v3ConversationSessionId(appState, senderId))),
             context,
             systemPromptOverride,
             ignoreKnowledge,
@@ -5882,7 +5778,19 @@ export function initializeIpcHandlers(appState: AppState): void {
           llmHelper.rememberAnswerCall?.(myController.signal, _manualAnswerArgs);
           // WithOutcome, as the V3 path: a provider that breaks off after its
           // first words ends the stream quietly, and only the outcome says so.
-          const { stream, outcome: manualStreamOutcome } = llmHelper.streamChatWithOutcome(..._manualAnswerArgs);
+          const visualFiles = _manualAnswerArgs[1];
+          const { stream, outcome: manualStreamOutcome } = visualFiles?.length
+            ? {
+                stream: llmHelper.streamDirectAssist({
+                  requestId: String(myStreamId),
+                  selection: llmHelper.getDirectAssistSelection(),
+                  systemPrompt: systemPromptOverride ?? 'Answer the user’s question using the attached screenshots and the current conversation.',
+                  userPrompt: context ? `${message}\n\n<recent_transcript>\n${context.replace(/<\/recent_transcript>/gi, '&lt;/recent_transcript&gt;')}\n</recent_transcript>` : message,
+                  imagePaths: visualFiles,
+                }, myController.signal),
+                outcome: { truncated: false },
+              }
+            : llmHelper.streamChatWithOutcome(..._manualAnswerArgs);
           // Set where a regeneration or a fixed line REPLACES the streamed
           // answer: that one was not cut off. Rewrites of the same text
           // (sanitise, humanise, opener strip) leave it false.
@@ -7865,6 +7773,9 @@ export function initializeIpcHandlers(appState: AppState): void {
               intelligenceManager.addAssistantMessage(fullResponse, forThisTurn(sessionWriteDecision), 'manual_chat');
               // Log Usage for streaming chat
               intelligenceManager.logUsage('chat', message, fullResponse, imagePaths);
+              if (appState.getIsMeetingActive() && isOverlaySender(appState, senderId)) {
+                intelligenceManager.recordManualTurn(fullResponse, message, imagePaths, intelligenceManager.conversationSessionId());
+              }
               // CONTEXT OS memory safety (Phase 9, 2026-07-10): persist the
               // answer's factual CLAIMS separately from the conversational
               // message, default validation_status='unverified'. Only VERIFIED
@@ -8642,8 +8553,13 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   // ── Direct Assist ────────────────────────────────────────────────────────
-  function latestMeetingImages(conversationKey: string): string[] | undefined {
-    if (!conversationKey.startsWith('m:')) return undefined;
+  function mergeChatImages(current?: string[], previous?: string[]): string[] | undefined {
+    if (!previous?.length) return current;
+    return [...new Set([...(current ?? []), ...previous])];
+  }
+
+  function latestMeetingImages(conversationKey: string | undefined): string[] | undefined {
+    if (!conversationKey?.startsWith('m:')) return undefined;
     const { readProviderScopePolicy, isScopeDenied } = require('./context-intelligence/policies/provider-scope-policy') as
       typeof import('./context-intelligence/policies/provider-scope-policy');
     const policy = readProviderScopePolicy();
@@ -8653,12 +8569,14 @@ export function initializeIpcHandlers(appState: AppState): void {
       typeof import('./context-intelligence/question/conversation-state-store');
     const { hasOnDeviceScreenText } = require('./context-intelligence/question/on-device-screen') as
       typeof import('./context-intelligence/question/on-device-screen');
-    const turn = getConversationState(conversationKey)?.turns?.findLast(turn => turn.imagePaths?.length);
-    if (!turn?.imagePaths || hasOnDeviceScreenText(turn.screen)) return undefined;
+    const paths = getConversationState(conversationKey)?.turns?.flatMap(turn =>
+      hasOnDeviceScreenText(turn.screen) ? [] : turn.imagePaths ?? [],
+    );
+    if (!paths?.length) return undefined;
     const root = app.getPath('userData');
     try {
       const canonicalRoot = fs.realpathSync.native(root);
-      return turn.imagePaths.flatMap(file => {
+      return [...new Set(paths)].flatMap(file => {
         const validated = resolveDirectAssistImagePath(file, root, canonicalRoot);
         return validated.ok ? [validated.canonicalPath] : [];
       });
@@ -8937,84 +8855,13 @@ export function initializeIpcHandlers(appState: AppState): void {
         });
       }
 
-      // Validating every turn's attachments would be up to
-      // DIRECT_ASSIST_MAX_HISTORY_TURNS x DIRECT_ASSIST_HISTORY_IMAGES synchronous
-      // realpath+stat+header-read triples on the main process, per Direct Assist
-      // turn. Only DIRECT_ASSIST_HISTORY_IMAGES of them can ever be dispatched, so
-      // walk newest-first and stop at that many — the same set
-      // selectCarriedHistoryImages would pick.
-      // DESCRIPTIONS FIRST — a transcribed turn needs no bytes at all.
-      //
-      // selectCarriedHistoryImages skips every turn that has a description
-      // (text beats bytes), but the budget below was description-blind, so when
-      // history held more images than the budget and the NEWEST turns were
-      // already transcribed, the whole budget was spent validating images that
-      // would never be dispatched — and the older, untranscribed turn, the only
-      // one whose bytes were actually needed, arrived with no imagePaths and was
-      // silently uncarried. The comment claiming the two select "the same set"
-      // was only true when nothing was transcribed.
-      //
-      // Looked up on the renderer paths: the store keys on the FILE BYTES, so
-      // this is the same hash the canonical paths would produce, and it is a
-      // read-only cache probe — every actual dispatch still goes through the
-      // full validation below.
-      const describedByTurn = new Map<number, string>();
-      const { hasOnDeviceScreenText: keptOnDeviceText, ON_DEVICE_SCREEN_WITHHELD } = require('./context-intelligence/question/on-device-screen') as
-        typeof import('./context-intelligence/question/on-device-screen');
-      const directSelectionOnDevice = (() => {
-        try { return appState.processingHelper.getLLMHelper().selectionStaysOnDevice() === true; } catch { return false; }
-      })();
-      const screenStorePre = require('./services/screen/ScreenshotDescriptionStore') as
-        typeof import('./services/screen/ScreenshotDescriptionStore');
-      const { getTranscriptionByNames } = require('./services/screen/screenTranscription') as
-        typeof import('./services/screen/screenTranscription');
-      for (let i = rawTurns.length - 1; i >= 0; i -= 1) {
-        if (rawTurns[i].imagePaths.length !== 1) continue;
-        try {
-          const root = getCanonicalUserDataDir();
-          const resolved = root && resolveDirectAssistImagePath(rawTurns[i].imagePaths[0], userDataDir, root);
-          if (!resolved || !resolved.ok) continue;
-          // By the files' bytes; once the queue has deleted them, by their
-          // names (2026-11-06), or the screen of an older turn was lost.
-          const described = screenStorePre.getDescriptionForImageSet([resolved.canonicalPath])
-            || getTranscriptionByNames(rawTurns[i].imagePaths)
-            || null;
-          // A description made while that screenshot was being kept on this
-          // device goes only to a provider on this device; anyone else gets a
-          // note that a screenshot was there (never a silent gap). The note
-          // also keeps the image's bytes from being carried instead.
-          if (described) describedByTurn.set(i, keptOnDeviceText(described) && !directSelectionOnDevice ? ON_DEVICE_SCREEN_WITHHELD : described);
-        } catch { /* a cache miss is the normal case */ }
-      }
-
       const validated = new Map<string, string | null>();
-      // Free payload slots only: the current turn's own attachments always win
-      // them, so anything beyond this could never be dispatched anyway.
-      const latestUntranscribed = Array.isArray(candidate.imagePaths) && candidate.imagePaths.length ? undefined
-        : rawTurns.findLast((turn, index) => turn.imagePaths.length && !describedByTurn.has(index));
-      let validationBudget = Math.max(latestUntranscribed?.imagePaths.length ?? 0, DIRECT_ASSIST_HISTORY_IMAGES - (
-        Array.isArray(candidate.imagePaths)
-          ? Math.min(candidate.imagePaths.length, DIRECT_ASSIST_HISTORY_IMAGES)
-          : 0
-      ));
-      for (let i = rawTurns.length - 1; i >= 0 && validationBudget > 0; i -= 1) {
-        // Already transcribed: its bytes are never carried, so spending budget
-        // here is what starved the older turn that actually needed it.
-        if (describedByTurn.has(i)) continue;
-        const turnImagePaths = rawTurns[i].imagePaths;
-        for (let j = turnImagePaths.length - 1; j >= 0 && validationBudget > 0; j -= 1) {
-          const rendererPath = turnImagePaths[j];
-          if (validated.has(rendererPath)) continue;
-          validationBudget -= 1;
-          const canonicalUserDataDir = getCanonicalUserDataDir();
-          if (!canonicalUserDataDir) {
-            validated.set(rendererPath, null);
-            continue;
-          }
-          const resolved = resolveDirectAssistImagePath(rendererPath, userDataDir, canonicalUserDataDir);
-          // A screenshot the queue has since unlinked is the EXPECTED case, not
-          // an attack: skip it and let imageCount tell the prompt one is gone.
-          validated.set(rendererPath, resolved.ok ? resolved.canonicalPath : null);
+      for (const turn of rawTurns) {
+        for (const file of turn.imagePaths) {
+          if (validated.has(file)) continue;
+          const root = getCanonicalUserDataDir();
+          const resolved = root && resolveDirectAssistImagePath(file, userDataDir, root);
+          validated.set(file, resolved && resolved.ok ? resolved.canonicalPath : null);
         }
       }
 
@@ -9022,9 +8869,10 @@ export function initializeIpcHandlers(appState: AppState): void {
       // shared transcription cache the main live path populates: a screenshot it
       // has already transcribed reaches a Direct follow-up as text, cheaper than
       // the bytes and outliving them.
+      const { hasOnDeviceScreenText } = require('./context-intelligence/question/on-device-screen') as typeof import('./context-intelligence/question/on-device-screen');
       const { getBackupScreenRead } = require('./services/screen/screenTranscription') as
         typeof import('./services/screen/screenTranscription');
-      history = rawTurns.map((turn, index) => {
+      history = rawTurns.map(turn => {
         const canonicalPaths = turn.imagePaths
           .map((rendererPath) => validated.get(rendererPath) ?? null)
           .filter((canonicalPath): canonicalPath is string => Boolean(canonicalPath));
@@ -9033,7 +8881,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         // its backup read, when one was kept (2026-11-06). Only then: a turn
         // with a description is sent as text, and its bytes say more than a
         // short read does.
-        const backupRead = !describedByTurn.has(index) && turn.imagePaths.length && !canonicalPaths.length
+        const backupRead = turn.imagePaths.length && !canonicalPaths.length
           ? getBackupScreenRead(turn.imagePaths)
           : '';
         return Object.freeze({
@@ -9044,8 +8892,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           // ONE lookup per turn, keyed on the turn's whole attachment set —
           // which is what a description actually describes.
           // Reuses the pre-pass result rather than hashing the same files again.
-          imageDescription: describedByTurn.get(index)
-            ?? (backupRead && keptOnDeviceText(backupRead) && !directSelectionOnDevice ? ON_DEVICE_SCREEN_WITHHELD : backupRead),
+          imageDescription: backupRead && !hasOnDeviceScreenText(backupRead) ? backupRead : undefined,
         });
       });
       Object.freeze(history);
@@ -9338,7 +9185,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       // context is evicted 180 s back, so a question set up earlier arrived
       // without its setup (PR #793). Unbounded here: the request builder
       // tails it to the prompt budget (tailTranscriptToFit).
-      meetingTranscript = appState.getIntelligenceManager()?.getFormattedSpeech?.(SPEECH_WINDOW_SECONDS) ?? '';
+      if (appState.getIsMeetingActive() && isOverlaySender(appState, senderId)) {
+        meetingTranscript = appState.getIntelligenceManager()?.getFormattedSpeech?.(Number.POSITIVE_INFINITY) ?? '';
+      }
     } catch (error) {
       console.warn('[direct-assist] live session transcript unavailable, proceeding without it:', (error as Error)?.message);
     }
@@ -9381,14 +9230,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       const { hasOnDeviceScreenText } = require('./context-intelligence/question/on-device-screen') as
         typeof import('./context-intelligence/question/on-device-screen');
       const allowScreens = settings.get('providerDataScopes')?.screenshots !== false;
-      const shared = getConversationState(conversationKey)?.turns ?? [];
-      const { rankRelatedTurns } = require('./context-intelligence/question/history-render') as
-        typeof import('./context-intelligence/question/history-render');
-      const recentStart = Math.max(0, shared.length - DIRECT_ASSIST_MAX_HISTORY_TURNS / 2);
-      const older = shared.slice(0, recentStart);
-      const recalled = rankRelatedTurns(older, request.currentRequest).sort((a, b) => a - b);
-      const recentBudget = Math.max(0, DIRECT_ASSIST_MAX_HISTORY_TURNS / 2 - recalled.length);
-      const recent = [...recalled.map((index) => older[index]), ...shared.slice(-recentBudget)];
+      const recent = getConversationState(conversationKey)?.turns ?? [];
       if (recent.length) {
         const { appendTurn } = require('./context-intelligence/question/conversation-state') as
           typeof import('./context-intelligence/question/conversation-state');
@@ -9409,14 +9251,13 @@ export function initializeIpcHandlers(appState: AppState): void {
         const userData = app.getPath('userData');
         let canonicalRoot: string | undefined;
         try { canonicalRoot = fs.realpathSync.native(userData); } catch { /* attachments are unavailable */ }
-        const latestImageTurn = request.imagePaths?.length ? undefined : recent.findLast(turn => turn.imagePaths?.length);
         const sharedHistory = recent.flatMap((turn) => {
           // Retain normalized attachments for live desktop turns that the
           // renderer already described. Phone and resumed turns live in main.
           const local = localPairs.get(JSON.stringify([turn.q, turn.a]))?.pop();
           const privateScreen = hasOnDeviceScreenText(turn.screen);
           const canCarry = allowScreens && !privateScreen;
-          const paths = turn === latestImageTurn && canCarry && canonicalRoot
+          const paths = turn.imagePaths?.length && canCarry && canonicalRoot
             ? (turn.imagePaths ?? []).flatMap(file => {
               const validation = resolveDirectAssistImagePath(file, userData, canonicalRoot!);
               return validation.ok ? [validation.canonicalPath] : [];
@@ -9858,228 +9699,6 @@ export function initializeIpcHandlers(appState: AppState): void {
     } catch (e: any) {
       console.warn('[IntelligenceFlags] set failed:', e?.message);
       return { success: false, error: 'set_failed' };
-    }
-  });
-
-  // HINDSIGHT SERVER CONFIG (Cloud OR local long-term-memory server). The flags IPC above
-  // covers the boolean feature flags; this handles the string config (baseUrl/apiKey/…) +
-  // a live health probe so the settings UI can show a "Connected" chip. The raw apiKey is
-  // NEVER returned to the renderer — only `hasApiKey: boolean` (credential privacy posture).
-  safeHandle('hindsight-config:get', async () => {
-    try {
-      const sm = SettingsManager.getInstance();
-      const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-      // Fresh probe (not the cached isAvailable): the settings panel polls this while open, and
-      // the local server takes ~15-20s to load embedding models before /health answers. A cached
-      // value would leave the chip stuck on "Can't connect" even after the server comes up.
-      // Use the RESOLVED config (synthetic default OR persisted OR null) so health probing
-      // works for the no-save flow.
-      const hm = HindsightManager.getInstance();
-      const cfg = hm.getHindsightConfig();
-      const available = cfg ? ((await hm.healthCheck()) || hm.isAvailable()) : false;
-      const authFailed = Boolean(hm.isAuthFailed?.());
-      // `synthetic` is true when getHindsightConfig synthesized the default — the renderer
-      // uses it to label the URL as "(using local default)". We mirror it from the resolved
-      // config so the renderer never has to re-derive isLocalTarget itself.
-      const storedUrl = String(sm.get('hindsightBaseUrl') || '');
-      return {
-        baseUrl: cfg?.baseUrl || 'http://localhost:8888',
-        hasApiKey: Boolean(sm.get('hindsightApiKey')),
-        // Default OFF, matching HindsightManager.autoStartCommand (which only
-        // auto-starts on an explicit `true`). This read used to report ON for an
-        // unsaved setting, so the card showed auto-start on while nothing started —
-        // and the first save of that card then PERSISTED `true` without the user
-        // ever touching the switch (2026-09-25).
-        autoStart: sm.get('hindsightAutoStart') === true,
-        serverCommand: String(sm.get('hindsightServerCommand') || ''),
-        llmProvider: String(sm.get('hindsightLlmProvider') || ''),
-        mode: cfg?.mode || 'local',
-        synthetic: Boolean(cfg?.synthetic),
-        explicitlyDisabled: sm.get('hindsightExplicitlyDisabled') === true,
-        available,
-        authFailed,
-      };
-    } catch (e: any) {
-      console.warn('[HindsightConfig] get failed:', e?.message);
-      return { baseUrl: 'http://localhost:8888', hasApiKey: false, autoStart: true, serverCommand: '', llmProvider: '', mode: 'local' as const, synthetic: true, explicitlyDisabled: false, available: false, authFailed: false };
-    }
-  });
-
-  safeHandle('hindsight-config:set', async (_, cfg: { baseUrl?: string; apiKey?: string; autoStart?: boolean; serverCommand?: string; llmProvider?: string; enableMemory?: boolean }) => {
-    try {
-      const sm = SettingsManager.getInstance();
-      // R-24: this handler writes up to six keys. A refused write must not be
-      // reported as success, and must not go on to start() a server against
-      // config that was never persisted. Collect the outcomes and fail as one.
-      let persisted = true;
-      const put = (key: any, value: any): void => { if (!sm.set(key, value)) persisted = false; };
-      if (typeof cfg?.baseUrl === 'string') put('hindsightBaseUrl', cfg.baseUrl.trim());
-      // Blank apiKey on resave = KEEP the stored one (don't wipe a saved key with an empty
-      // field — the documented blank-key-on-resave gotcha). Only write a non-empty value.
-      if (typeof cfg?.apiKey === 'string' && cfg.apiKey.trim()) put('hindsightApiKey', cfg.apiKey.trim());
-      if (typeof cfg?.autoStart === 'boolean') put('hindsightAutoStart', cfg.autoStart);
-      if (typeof cfg?.serverCommand === 'string') put('hindsightServerCommand', cfg.serverCommand.trim());
-      if (typeof cfg?.llmProvider === 'string') put('hindsightLlmProvider', cfg.llmProvider.trim());
-      // Saving ANY config reverses the explicit-opt-out sentinel. The user is engaging
-      // with Hindsight again — the override should not silently re-apply.
-      if (sm.get('hindsightExplicitlyDisabled') === true) put('hindsightExplicitlyDisabled', false);
-      if (!persisted) {
-        return { success: false, error: 'settings_store_degraded' };
-      }
-      // "Long-term memory" had no path to ON: its runtime gates are the intelligence
-      // flags hindsightMemory + hindsightPostMeetingRetain (default OFF, no switch in
-      // the pane, and nothing ever wrote them), so a user could configure a server,
-      // see a real green "Connected" badge, and never have one meeting saved to it.
-      // The user setting Hindsight up IS the opt-in: turn on memory + post-meeting saving
-      // (which also lights up past-meeting search recall). The pane says so with
-      // `enableMemory` — only when the user typed an address or switched Auto-start ON.
-      // Not "any save with a baseUrl": the pane always sends its address field, which
-      // holds the synthetic http://localhost:8888 default for someone who never set
-      // Hindsight up, so typing a key or switching Auto-start OFF would otherwise opt a
-      // user in against a server that isn't there. Deliberately NOT
-      // hindsightLiveRecall — that one injects memory into typed-chat answers, and the
-      // answer engine is out of scope for this switch. "Don't use Hindsight at all"
-      // (hindsight:disable) turns both back off, so the sidecar-respawn trap the
-      // 2026-07-09 hotfix closed still has a UI escape hatch. An env-forced value
-      // still wins at read time (readEnvOverride), so this never overrides NATIVELY_*.
-      const savedUrl = String(sm.get('hindsightBaseUrl') || '').trim();
-      if (cfg?.enableMemory === true && savedUrl) {
-        try {
-          const { setIntelligenceFlag } = require('./intelligence/intelligenceFlags') as typeof import('./intelligence/intelligenceFlags');
-          setIntelligenceFlag('hindsightMemory', true);
-          setIntelligenceFlag('hindsightPostMeetingRetain', true);
-        } catch (e: any) {
-          console.warn('[HindsightConfig] memory flags not enabled (non-fatal):', e?.message);
-        }
-      }
-      // Re-run start() so the auto-spawn fires IN-SESSION — previously the user had to restart
-      // the app for the boot-time start() to see the new config. start() is idempotent and a
-      // no-op when nothing changed (e.g. user just saved the same baseUrl).
-      //
-      // CHIP-FLICKER FIX (round 7): await start() instead of firing it void. start()
-      // performs its own healthCheck internally before resolving, so a separate
-      // `await hm.healthCheck()` here would race with start's probe — two concurrent
-      // /health probes on the same endpoint, one returning false (server still booting)
-      // and the chip briefly flashing "Can't connect" right after the user clicked
-      // Apply. Awaiting start() ensures start's probe completes first; we re-probe once
-      // more for a fresh read so the renderer's chip reflects current state.
-      const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-      const hm = HindsightManager.getInstance();
-      try {
-        await hm.start();
-      } catch (e: any) {
-        console.warn('[HindsightConfig] post-save start() failed (non-fatal):', e?.message);
-      }
-      const healthy = await hm.healthCheck();
-      return { success: true, healthy };
-    } catch (e: any) {
-      console.warn('[HindsightConfig] set failed:', e?.message);
-      return { success: false, error: 'set_failed' };
-    }
-  });
-
-  safeHandle('hindsight-config:test', async () => {
-    try {
-      const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-      const hm = HindsightManager.getInstance();
-      const healthy = await hm.healthCheck();
-      // If the probe saw 401/403, broadcast an auth-failed status so the top-of-overlay
-      // banner can render Cloud-key-specific copy (different from the generic "Can't connect").
-      // isAuthFailed() reads the cached lastAuthFailedAt timestamp.
-      if (hm.isAuthFailed?.()) {
-        const status = { state: 'auth-failed', reason: 'Cloud key rejected (401/403) — check your Hindsight Cloud account key', at: Date.now() };
-        hm.noteStatus(status);
-        try {
-          const { BrowserWindow } = require('electron') as typeof import('electron');
-          BrowserWindow.getAllWindows().forEach((win) => {
-            if (!win.isDestroyed()) {
-              win.webContents.send('hindsight-status', status);
-            }
-          });
-        } catch { /* headless */ }
-        return { healthy: false, authFailed: true };
-      }
-      return { healthy };
-    } catch (e: any) {
-      return { healthy: false, error: e?.message };
-    }
-  });
-
-  // The last Hindsight lifecycle status, for a window that subscribes after it
-  // was broadcast (the launcher's notice mounts seconds after boot, after a
-  // spawn failure at startup). null before the first.
-  safeHandle('hindsight:get-status', async () => {
-    try {
-      const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-      return HindsightManager.getInstance().getLastStatus();
-    } catch {
-      return null;
-    }
-  });
-
-  // Opens the Hindsight server's stdout/stderr log file in the OS default viewer. Path
-  // is resolved server-side from HindsightManager.resolveServerLogPath() so the renderer
-  // cannot pass an arbitrary file path. Uses shell.openPath (NOT open-external) which
-  // works with absolute file paths and never triggers a security dialog.
-  safeHandle('open-hindsight-log', async () => {
-    try {
-      const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-      const logPath = HindsightManager.getInstance().getServerLogPath?.() ?? null;
-      if (!logPath) return { ok: false, error: 'no_log_path' };
-      const fs = require('fs') as typeof import('fs');
-      // Touch the file so it exists (resolveServerLogPath returns the path even if spawn
-      // never ran; openPath on a missing file fails silently on some platforms).
-      if (!fs.existsSync(logPath)) {
-        try { fs.writeFileSync(logPath, ''); } catch { /* read-only fs — openPath will surface */ }
-      }
-      const { shell } = require('electron') as typeof import('electron');
-      const errMsg = await shell.openPath(logPath);
-      return errMsg ? { ok: false, error: errMsg } : { ok: true, logPath };
-    } catch (e: any) {
-      return { ok: false, error: e?.message };
-    }
-  });
-
-  // User-initiated Hindsight opt-out. Sets the explicit-disable sentinel so the synthetic
-  // default doesn't silently re-enable Hindsight on next launch. Idempotent; broadcasts a
-  // 'hindsight-status' with state:'ready' so the failure banner (if shown) clears — the
-  // user has made an active choice to turn the feature off, not a "server crashed" state.
-  safeHandle('hindsight:disable', async () => {
-    try {
-      const sm = SettingsManager.getInstance();
-      if (!sm.set('hindsightExplicitlyDisabled', true)) {
-        // R-24: the write was refused (degraded settings store). Returning
-        // success — and broadcasting below — put every window on a value disk
-        // never received, which silently reverted on the next launch.
-        return { success: false, error: 'settings_store_degraded' };
-      }
-      // The opt-out undoes the opt-in (hindsight-config:set): memory and post-meeting
-      // saving go back OFF, so nothing is retained after the next meeting.
-      try {
-        const { setIntelligenceFlag } = require('./intelligence/intelligenceFlags') as typeof import('./intelligence/intelligenceFlags');
-        setIntelligenceFlag('hindsightMemory', false);
-        setIntelligenceFlag('hindsightPostMeetingRetain', false);
-      } catch (e: any) {
-        console.warn('[HindsightConfig] memory flags not disabled (non-fatal):', e?.message);
-      }
-      const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-      // If we spawned an app-managed server, kill it. Cloud / user-managed servers stay up.
-      try { HindsightManager.getInstance().stopSync(); } catch { /* nothing to stop */ }
-      // Broadcast so any open banner clears with the "you're in control" state.
-      const status = { state: 'ready', reason: 'disabled by user', at: Date.now() };
-      try { HindsightManager.getInstance().noteStatus(status); } catch { /* not loaded */ }
-      try {
-        const { BrowserWindow } = require('electron') as typeof import('electron');
-        BrowserWindow.getAllWindows().forEach((win) => {
-          if (!win.isDestroyed()) {
-            win.webContents.send('hindsight-status', status);
-          }
-        });
-      } catch { /* headless */ }
-      return { success: true };
-    } catch (e: any) {
-      console.warn('[HindsightConfig] disable failed:', e?.message);
-      return { success: false, error: e?.message };
     }
   });
 
@@ -10595,1576 +10214,6 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
-  // ── Embedding settings ──────────────────────────────────────────────────────
-  // The embedding model is configured INDEPENDENTLY of the generation model.
-  // Retrieval quality bounds answer quality, so a user must be able to see and
-  // change what embeds their project — see src/components/settings/EmbeddingSettings.tsx.
-
-  safeHandle('embedding:get-status', async () => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    const settings = SettingsManager.getInstance();
-    const pipeline = appState.getRAGManager()?.getEmbeddingPipeline();
-    // The RESOLVED provider, not the configured one: they differ whenever a
-    // choice was unavailable and the chain fell through, which is exactly what
-    // the user needs to see.
-    const active = pipeline?.getActiveProviderDescription?.() ?? { configured: false };
-    // §5: the confused-user case — a strong third-party generation provider is
-    // configured and the user reasonably assumes it handles everything, while
-    // retrieval quietly stays on a lightweight embedder. Computed HERE (not in
-    // the renderer) so the predicate has one tested implementation.
-    const { shouldWarnAboutLightweightEmbeddings } = require('./rag/embeddingStatus');
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const cm = CredentialsManager.getInstance();
-    const configuredProviders = [
-      cm.getOpenaiApiKey() ? 'openai' : null,
-      cm.getGeminiApiKey() ? 'gemini' : null,
-      cm.getClaudeApiKey() ? 'anthropic' : null,
-      cm.getGroqApiKey() ? 'groq' : null,
-      cm.getDeepseekApiKey() ? 'deepseek' : null,
-      // OpenRouter has its OWN credential now (the embeddings panel owns it).
-    // This read the LiteLLM key, so a real OpenRouter key was invisible to the
-    // lightweight-embedding warning while a LiteLLM-only user was reported as
-    // having OpenRouter configured.
-    cm.getOpenrouterApiKey?.() ? 'openrouter' : null,
-    cm.getLitellmApiKey?.() ? 'litellm' : null,
-    ].filter(Boolean);
-
-    const acknowledged = !!settings.get('embeddingLightweightAcknowledged');
-    return {
-      active,
-      configured: settings.get('embedding') || { mode: 'auto' },
-      acknowledged,
-      scopeAllowsCloud: settings.get('providerDataScopes')?.embeddings !== false,
-      shouldWarn: shouldWarnAboutLightweightEmbeddings({
-        embeddingSpace: (active as any)?.space,
-        generationProviders: configuredProviders,
-        acknowledged,
-      }),
-    };
-  });
-
-  // The full per-provider catalogue. Every provider is returned even when it is
-  // unavailable, with the REASON — omitting one leaves the user unable to tell
-  // "Natively doesn't support this" from "you haven't added a key".
-  // Live-discovered embedding models per cloud provider. In memory only: it is a
-  // cache of a remote list, and a stale one on disk would outlive a key change.
-  const fetchedEmbeddingModels: Record<string, any[]> = {};
-
-  safeHandle('embedding:get-catalog', async () => {
-    const { listOllamaEmbeddingModels } = require('./rag/ollamaEmbeddingModels');
-    const { buildEmbeddingCatalog } = require('./rag/embeddingCatalog');
-    const { SettingsManager } = require('./services/SettingsManager');
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const cm = CredentialsManager.getInstance();
-
-    const url = process.env.OLLAMA_URL || 'http://localhost:11434';
-    // A user-hosted OpenAI-compatible endpoint (LM Studio, llama.cpp, vLLM…).
-    const customEndpoint = SettingsManager.getInstance().get('customEmbeddingEndpoint') || '';
-    // Public listing: fetched with the key when present, without it otherwise.
-    const { listOpenRouterEmbeddingModels } = require('./rag/openrouterEmbeddingModels');
-    const { listNinerouterEmbeddingModels } = require('./rag/ninerouterEmbeddingModels');
-
-    /* CONCURRENT, not one await after another.
-     *
-     * These three are independent — a local daemon, a user-hosted endpoint and
-     * a public HTTP listing — but they used to run in series, so their timeouts
-     * ADDED UP: Ollama 5s + custom 5s + OpenRouter 10s, i.e. a ~20s worst case
-     * before this handler could return. Nothing renders that wait: the
-     * Embeddings panel keeps its model selector DISABLED until the catalogue
-     * lands, so a slow or offline network showed a greyed-out control for the
-     * whole of it. Run together, the ceiling is the slowest single probe.
-     *
-     * Promise.all is safe here specifically because all three list functions
-     * swallow their own errors and resolve to [] — none of them can reject, so
-     * this cannot fail where the sequential version would have succeeded.
-     */
-    const [ollamaModels, customModels, openrouterModels, ninerouterModels] = await Promise.all([
-      listOllamaEmbeddingModels(url),
-      customEndpoint
-        ? require('./rag/customEmbeddingModels').listCustomEmbeddingModels(customEndpoint, cm.getCustomEmbeddingApiKey?.())
-        : Promise.resolve([]),
-      listOpenRouterEmbeddingModels({ apiKey: cm.getOpenrouterApiKey?.() }),
-      // Only when an instance is configured — otherwise this would probe
-      // localhost:20128 on every catalogue open for everyone who has never
-      // heard of 9Router, which is the speculative-probe cost the comment
-      // above exists to avoid.
-      cm.getNinerouterBaseURL?.()
-        ? listNinerouterEmbeddingModels({ baseUrl: cm.getNinerouterBaseURL(), apiKey: cm.getNinerouterApiKey?.() })
-        : Promise.resolve([]),
-    ]);
-
-    // Still sequential, deliberately: this only runs when Ollama listed nothing,
-    // and it exists to tell "daemon down" apart from "no embedders pulled".
-    // listOllamaEmbeddingModels returns [] for both.
-    let ollamaReachable = ollamaModels.length > 0;
-    if (!ollamaReachable) {
-      try {
-        const llmHelper = appState.processingHelper.getLLMHelper();
-        ollamaReachable = await llmHelper.isOllamaReachable();
-      } catch { ollamaReachable = false; }
-    }
-
-    return {
-      providers: buildEmbeddingCatalog({
-        ollamaReachable,
-        ollamaModels,
-        customEndpoint,
-        customModels,
-        hasOpenrouterKey: !!cm.getOpenrouterApiKey?.(),
-        hasVoyageKey: !!cm.getVoyageApiKey?.(),
-        openrouterModels,
-        ninerouterModels,
-        ninerouterConfigured: !!cm.getNinerouterBaseURL?.(),
-        ninerouterEndpoint: cm.getNinerouterBaseURL?.() || undefined,
-        hasOpenaiKey: !!cm.getOpenaiApiKey(),
-        hasGeminiKey: !!cm.getGeminiApiKey(),
-        hasNativelyKey: !!cm.getNativelyApiKey(),
-        cloudBlocked: SettingsManager.getInstance().get('providerDataScopes')?.embeddings === false,
-        fetchedModels: fetchedEmbeddingModels,
-      }),
-      // Lets the panel gate first-open discovery, exactly as ProviderCard does.
-      hasCatalog: {
-        openai: Array.isArray(fetchedEmbeddingModels.openai),
-        gemini: Array.isArray(fetchedEmbeddingModels.gemini),
-      },
-    };
-  });
-
-  // Discovery against the provider's own list API — the same endpoints the AI
-  // Providers card uses for chat models, filtered for embedders.
-  safeHandle('embedding:fetch-models', async (_evt, providerId: string) => {
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const { fetchEmbeddingModels } = require('./rag/embeddingModelFetch');
-    const cm = CredentialsManager.getInstance();
-    const key = providerId === 'openai' ? cm.getOpenaiApiKey()
-      : providerId === 'gemini' ? cm.getGeminiApiKey()
-        : undefined;
-    if (!key) return { success: false, error: 'no_key', models: [] };
-
-    const models = await fetchEmbeddingModels(providerId, key);
-    // Record the attempt even when empty, so first-open discovery does not
-    // re-fire on every expand — the user can still refresh explicitly.
-    fetchedEmbeddingModels[providerId] = models;
-    return { success: true, models, count: models.length };
-  });
-
-  // Verify a model really works BEFORE indexing a whole project with it.
-  // Distinguishes "not installed" from "bad key" from "daemon down" — a single
-  // "failed" would leave the user with nothing to act on.
-  safeHandle('embedding:test', async (_evt, choice?: { provider?: string; model?: string }) => {
-    const started = Date.now();
-    try {
-      const { EmbeddingProviderResolver } = require('./rag/EmbeddingProviderResolver');
-      const { buildEmbeddingConfig } = require('./rag/embeddingConfigIdentity');
-      const base = buildEmbeddingConfig();
-      // Apply the requested model for EVERY provider, not just Ollama. The panel
-      // sends the row's model id; honouring it for one provider meant Test either
-      // reported "not configured" for a freshly-keyed Voyage/OpenRouter/custom
-      // (no model saved yet, so no candidate is built) or silently tested a
-      // DIFFERENT model than the row the button belongs to.
-      const withChosenModel = (): Record<string, unknown> => {
-        if (!choice?.model) return base;
-        switch (choice.provider) {
-          case 'ollama':     return { ...base, ollamaEmbeddingModel: choice.model, ollamaEmbeddingDims: undefined };
-          case 'voyage':     return { ...base, voyageEmbeddingModel: choice.model, voyageEmbeddingDims: undefined };
-          case 'openrouter': return { ...base, openrouterEmbeddingModel: choice.model, openrouterEmbeddingDims: undefined };
-          case 'ninerouter': return { ...base, ninerouterEmbeddingModel: choice.model, ninerouterEmbeddingDims: undefined };
-          case 'openai':     return { ...base, openaiEmbeddingModel: choice.model, openaiEmbeddingDims: undefined };
-          case 'gemini':     return { ...base, geminiEmbeddingModel: choice.model, geminiEmbeddingDims: undefined };
-          case 'custom':     return { ...base, customEmbeddingModel: choice.model, customEmbeddingDims: undefined };
-          default:           return base;
-        }
-      };
-      const config = withChosenModel();
-        // Measure EVERY provider's width, not just Ollama's: resolve() calls all
-        // four helpers, so a test path that calls one reports a reachable
-        // custom/OpenRouter/Voyage model as 'not configured'.
-      const measured = await EmbeddingProviderResolver.withMeasuredNinerouterDims(
-        await EmbeddingProviderResolver.withMeasuredVoyageDims(
-          await EmbeddingProviderResolver.withMeasuredOpenRouterDims(
-            await EmbeddingProviderResolver.withMeasuredCustomDims(
-              await EmbeddingProviderResolver.withMeasuredOllamaDims(config),
-            ),
-          ),
-        ),
-      );
-      const candidates = EmbeddingProviderResolver.buildCandidates(measured);
-      const provider = choice?.provider
-        ? candidates.find((p: any) => p.name === choice.provider)
-        : candidates[0];
-      if (!provider) {
-        return { ok: false, error: 'not_configured', message: `No usable ${choice?.provider || 'embedding'} provider. Check that the model is installed and any required API key is set.` };
-      }
-      const vector = await provider.embedQuery('Natively embedding test');
-      return {
-        ok: true,
-        provider: provider.name,
-        model: provider.model,
-        dimensions: vector.length,
-        space: provider.space,
-        latencyMs: Date.now() - started,
-      };
-    } catch (error: any) {
-      // Never surface a raw error containing a key.
-      const status = error?.status;
-      const message = status === 401 || status === 403
-        ? 'Authentication failed — check the API key for this provider.'
-        : status === 429
-          ? 'Rate limited or out of quota for this provider.'
-          : (error?.message || 'Embedding request failed.');
-      return { ok: false, error: 'request_failed', status, message, latencyMs: Date.now() - started };
-    }
-  });
-
-  safeHandle('embedding:set-config', async (_evt, next: { mode?: string; provider?: string; model?: string; dimensions?: number }) => {
-
-    // Refuse a provider that cannot actually run, BEFORE persisting anything.
-    // The resolver correctly yields no candidate for one with no credentials and
-    // resolve() then falls through to the bundled model — so without this the
-    // user picks Gemini, sees MiniLM, and has no idea why.
-    if (next?.mode === 'manual' && next?.provider) {
-      const { validateEmbeddingSelection } = require('./rag/embeddingSelection');
-      const { buildEmbeddingCatalog } = require('./rag/embeddingCatalog');
-      const { CredentialsManager: CM } = require('./services/CredentialsManager');
-      const { SettingsManager: SM } = require('./services/SettingsManager');
-      const cmGuard = CM.getInstance();
-      let ollamaUp = false;
-      try { ollamaUp = await appState.processingHelper.getLLMHelper().isOllamaReachable(); } catch { ollamaUp = false; }
-      const verdict = validateEmbeddingSelection(next.provider, buildEmbeddingCatalog({
-        ollamaReachable: ollamaUp,
-        hasOpenaiKey: !!cmGuard.getOpenaiApiKey(),
-        hasGeminiKey: !!cmGuard.getGeminiApiKey(),
-        hasNativelyKey: !!cmGuard.getNativelyApiKey(),
-        // Every provider the guard can refuse must be represented here, or it
-        // refuses one that is actually configured. Voyage and OpenRouter were
-        // missing, so selecting either was ALWAYS rejected as "no key" — for a
-        // key the user had just saved.
-        hasVoyageKey: !!cmGuard.getVoyageApiKey?.(),
-        hasOpenrouterKey: !!cmGuard.getOpenrouterApiKey?.(),
-        openrouterModels: [{ id: next.model || 'x', label: next.model || 'x', dimensions: 0, dimensionsVerified: false }],
-        customEndpoint: SM.getInstance().get('customEmbeddingEndpoint') || '',
-        customModels: (SM.getInstance().get('customEmbeddingEndpoint') || '') ? [{ id: next.model || 'x' }] : [],
-        cloudBlocked: SM.getInstance().get('providerDataScopes')?.embeddings === false,
-      }));
-      if (!verdict.ok) return { success: false, error: verdict.error, message: verdict.message };
-    }
-    const { SettingsManager } = require('./services/SettingsManager');
-    const settings = SettingsManager.getInstance();
-    const ragManager = appState.getRAGManager();
-    const pipeline = ragManager?.getEmbeddingPipeline();
-    const previousSpace = pipeline?.getActiveSpaceKey?.();
-
-    // A model chosen without a MEASURED width would stamp a wrong space key over
-    // the vectors, so measure here rather than trusting anything from the UI.
-    let dimensions = next?.dimensions;
-    // Voyage documents a default of 1024, but the width is still MEASURED: the
-    // catalogue is curated (Voyage has no models endpoint) so it can go stale,
-    // and a wrong width stamps a wrong space key over real vectors.
-    if (next?.provider === 'voyage' && next?.model) {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const { probeVoyageEmbeddingDimensions } = require('./rag/voyageEmbeddingModels');
-      const requested = dimensions;
-      // Probe through a RAW request, not through the provider: the provider's
-      // validate() throws on any length other than the one it was constructed
-      // with, so probing through it could only ever confirm its own guess.
-      const measured = await probeVoyageEmbeddingDimensions(
-        next.model, CredentialsManager.getInstance().getVoyageApiKey?.() || '', undefined, requested,
-      );
-      if (measured == null) {
-        return {
-          success: false,
-          error: 'dimensions_unmeasurable',
-          message: `Could not get an embedding from "${next.model}" via Voyage. Check your key and that this model is available to your account.`,
-        };
-      }
-      // The domain models (voyage-code-4, voyage-finance-2, voyage-law-2) are
-      // fixed at 1024. Storing a width Voyage did not actually produce would
-      // make every later embed fail its length check as a RETRYABLE error, so
-      // indexing would retry forever and never succeed.
-      if (requested && measured !== requested) {
-        return {
-          success: false,
-          error: 'dimensions_unsupported',
-          message: `"${next.model}" returned ${measured} dimensions when asked for ${requested}. It does not support that width — pick ${measured}, or choose another model.`,
-        };
-      }
-      dimensions = measured;
-    }
-    if (next?.provider === 'openrouter' && next?.model) {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const { probeOpenRouterEmbeddingDimensions } = require('./rag/openrouterEmbeddingModels');
-      const requested = dimensions;
-      const measured = await probeOpenRouterEmbeddingDimensions(
-        next.model, CredentialsManager.getInstance().getOpenrouterApiKey?.() || '', undefined, requested,
-      );
-      if (measured == null) {
-        return {
-          success: false,
-          error: 'dimensions_unmeasurable',
-          message: `Could not get an embedding from "${next.model}" via OpenRouter. Check your key has credit and that this model is available to your account.`,
-        };
-      }
-      // OpenRouter FORWARDS `dimensions`; whether the upstream model honours it
-      // is the model's business. Silently storing a width the user did not pick
-      // would mis-describe their own index, so say what happened instead.
-      if (requested && measured !== requested) {
-        return {
-          success: false,
-          error: 'dimensions_unsupported',
-          message: `"${next.model}" returned ${measured} dimensions when asked for ${requested}. It does not support that width — pick ${measured}, or choose another model.`,
-        };
-      }
-      dimensions = measured;
-    }
-    if (next?.provider === 'custom' && next?.model && !dimensions) {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const { probeCustomEmbeddingDimensions } = require('./rag/customEmbeddingModels');
-      const endpoint = settings.get('customEmbeddingEndpoint') || '';
-      const measured = await probeCustomEmbeddingDimensions(
-        endpoint, next.model, CredentialsManager.getInstance().getCustomEmbeddingApiKey?.(),
-      );
-      if (measured == null) {
-        return {
-          success: false,
-          error: 'dimensions_unmeasurable',
-          message: `Could not get an embedding from "${next.model}" at ${endpoint || 'the configured endpoint'}. Check the server is running and that this model can embed.`,
-        };
-      }
-      dimensions = measured;
-    }
-    if (next?.provider === 'ollama' && next?.model && !dimensions) {
-      const { probeOllamaEmbeddingDimensions } = require('./rag/ollamaEmbeddingModels');
-      const measured = await probeOllamaEmbeddingDimensions(process.env.OLLAMA_URL || 'http://localhost:11434', next.model);
-      if (measured == null) {
-        return { success: false, error: 'dimensions_unmeasurable', message: `Could not measure the embedding size of "${next.model}". Check that it is installed and supports embeddings.` };
-      }
-      dimensions = measured;
-    }
-
-    if (next?.provider === 'local' && next?.model) {
-      settings.set('localEmbeddingModelId', next.model);
-    }
-
-    if (!settings.set('embedding', {
-      mode: (next?.mode as any) || 'auto',
-      provider: next?.provider as any,
-      model: next?.model,
-      dimensions,
-    })) {
-      return { success: false, error: 'settings_store_degraded', message: 'Could not save the embedding settings. Your settings store is unavailable.' };
-    }
-
-    const { buildEmbeddingConfig } = require('./rag/embeddingConfigIdentity');
-    await ragManager?.initializeEmbeddings(buildEmbeddingConfig());
-    const activeSpace = pipeline?.getActiveSpaceKey?.();
-    const incompatibleCount = (ragManager as any)?.vectorStore?.getIncompatibleSpaceCount?.(activeSpace) ?? 0;
-
-    if (incompatibleCount > 0 && ragManager?.reindexIncompatibleMeetings) {
-      ragManager.cancelPendingReindex?.();
-      void ragManager.reindexIncompatibleMeetings();
-    }
-
-    return {
-      success: true,
-      previousSpace,
-      activeSpace,
-      reindexRequired: incompatibleCount > 0,
-      incompatibleCount,
-    };
-  });
-
-  // Save the user-hosted endpoint (and its optional token). Separate from
-  // set-config because the endpoint must be stored BEFORE its models can be
-  // listed or a model's width measured.
-  // OpenRouter's key. It has no slot in AI Providers (OpenRouter is only reachable
-  // there as a cURL provider), so the embeddings panel owns it.
-  // Voyage's key. Voyage is embeddings-only in this app, so AI Providers has no
-  // slot for it and the embeddings panel owns it.
-  safeHandle('embedding:set-voyage-key', async (_evt, key: string) => {
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const saved = CredentialsManager.getInstance().setVoyageApiKey(key || '');
-    if (saved === false) {
-      return { success: false, error: 'credential_store_degraded', message: 'Could not save the key. Your credential store is unavailable.' };
-    }
-    // The credential is saved; the activation it triggers is what makes the
-    // provider ACTIVE. Answer only once that settled, or the panel's own
-    // refreshStatus() — which fires the moment this resolves — reads settings
-    // the activation has not written yet. Measured live: save 2ms, activation
-    // under a second (one OpenRouter catalogue fetch).
-    await CredentialsManager.getInstance().whenHostedRetrievalSettled();
-    return { success: true };
-  });
-
-  safeHandle('embedding:set-openrouter-key', async (_evt, key: string) => {
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const saved = CredentialsManager.getInstance().setOpenrouterApiKey(key || '');
-    if (saved === false) {
-      return { success: false, error: 'credential_store_degraded', message: 'Could not save the key. Your credential store is unavailable.' };
-    }
-    // The credential is saved; the activation it triggers is what makes the
-    // provider ACTIVE. Answer only once that settled, or the panel's own
-    // refreshStatus() — which fires the moment this resolves — reads settings
-    // the activation has not written yet. Measured live: save 2ms, activation
-    // under a second (one OpenRouter catalogue fetch).
-    await CredentialsManager.getInstance().whenHostedRetrievalSettled();
-    const { listOpenRouterEmbeddingModels } = require('./rag/openrouterEmbeddingModels');
-    const models = await listOpenRouterEmbeddingModels({ apiKey: (key || '').trim() || undefined });
-    return { success: true, models, count: models.length };
-  });
-
-  safeHandle('embedding:set-custom-endpoint', async (_evt, input: { url?: string; apiKey?: string }) => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const { normalizeCustomBaseUrl } = require('./rag/providers/CustomEmbeddingProvider');
-    const settings = SettingsManager.getInstance();
-
-    const raw = (input?.url || '').trim();
-    // Store the NORMALIZED url so the space key (which includes the host) is
-    // stable whether the user pasted the bare host or the /v1 form.
-    const normalized = raw ? normalizeCustomBaseUrl(raw) : '';
-    if (raw && !normalized) {
-      return { success: false, error: 'invalid_url', message: 'That does not look like a valid URL. Example: http://localhost:1234' };
-    }
-
-    // R-24: a refused write must not report success.
-    if (!settings.set('customEmbeddingEndpoint', normalized || undefined)) {
-      return { success: false, error: 'settings_store_degraded', message: 'Could not save the endpoint. Your settings store is unavailable.' };
-    }
-    if (input?.apiKey !== undefined) {
-      const saved = CredentialsManager.getInstance().setCustomEmbeddingApiKey(input.apiKey || '');
-      if (saved === false) {
-        return { success: false, error: 'credential_store_degraded', message: 'Could not save the token. Your credential store is unavailable.' };
-      }
-    }
-
-    const { listCustomEmbeddingModels } = require('./rag/customEmbeddingModels');
-    const models = normalized
-      ? await listCustomEmbeddingModels(normalized, CredentialsManager.getInstance().getCustomEmbeddingApiKey?.())
-      : [];
-    return {
-      success: true,
-      endpoint: normalized || null,
-      models,
-      // Distinguish "not reachable / not an embeddings server" from "saved fine
-      // but you have not picked a model yet".
-      reachable: models.length > 0,
-    };
-  });
-
-  safeHandle('embedding:acknowledge-lightweight', async (_evt, acknowledged: boolean) => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    // R-24: reporting success on a refused write would hide the warning for this
-    // session and bring it back on the next launch, which reads as a bug.
-    if (!SettingsManager.getInstance().set('embeddingLightweightAcknowledged', !!acknowledged)) {
-      return { success: false, error: 'settings_store_degraded' };
-    }
-    return { success: true };
-  });
-
-  // ── Reranker ─────────────────────────────────────────────────────────────
-  //
-  // ONE section in Settings, with the provider as a choice inside it. There is
-  // deliberately no separate "Local Reranker" and "OpenRouter Reranker" pane:
-  // only one reranker can own the seam, so two panes would let a user configure
-  // two things that cannot both be active.
-  //
-  // Embedding retrieval finds the candidate set; reranking decides the order of
-  // those candidates. The two are configured independently on purpose — a local
-  // embedder with a hosted reranker, or the reverse, are both valid.
-
-  // Last known rerank catalogue. In memory: it caches a remote list, and a stale
-  // copy on disk would outlive a key change or a model retirement. When
-  // OpenRouter is unreachable the previous value is served rather than an empty
-  // picker, which is what §16 means by "preserve the last known models".
-  let lastKnownRerankCatalog: any[] = [];
-  let lastKnownRerankCatalogAt = 0;
-
-  safeHandle('reranker:get-catalog', async (_evt, opts?: { refresh?: boolean }) => {
-    const { listOpenRouterRerankModels, CATALOG_TTL_MS } = require('./rag/openrouterRerankModels');
-    const { CredentialsManager } = require('./services/CredentialsManager');
-
-    const fresh = Date.now() - lastKnownRerankCatalogAt < CATALOG_TTL_MS;
-    if (fresh && !opts?.refresh && lastKnownRerankCatalog.length > 0) {
-      return { models: lastKnownRerankCatalog, stale: false, fetchedAt: lastKnownRerankCatalogAt };
-    }
-
-    // Browsing works unauthenticated — the capability filter is server-side — so
-    // the catalogue and its metadata are visible BEFORE a key exists.
-    const apiKey = CredentialsManager.getInstance().getOpenrouterApiKey?.() || undefined;
-    const models = await listOpenRouterRerankModels({ apiKey });
-
-    if (models.length > 0) {
-      lastKnownRerankCatalog = models;
-      lastKnownRerankCatalogAt = Date.now();
-      return { models, stale: false, fetchedAt: lastKnownRerankCatalogAt };
-    }
-    // Discovery failed. Never crash, never empty the picker.
-    return {
-      models: lastKnownRerankCatalog,
-      stale: true,
-      fetchedAt: lastKnownRerankCatalogAt || null,
-      error: 'discovery_unavailable',
-    };
-  });
-
-  safeHandle('reranker:get-status', async () => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const {
-      evaluateHostedEligibility, describeIneligibility, DEFAULT_RERANKER_SETTINGS,
-      isLocalOnlyMode, referenceFilesScopeAllowed,
-    } = require('./services/reranking/rerankerConfig');
-
-    const settings = SettingsManager.getInstance();
-    const stored = (settings.get('reranker') as any) || {};
-    const provider = stored.provider ?? DEFAULT_RERANKER_SETTINGS.provider;
-    const { readHostedApiKey, readHostedModel } = require('./services/reranking/rerankerConfig');
-    // Presence only. The key itself never crosses this boundary.
-    const hasApiKey = Boolean(readHostedApiKey(provider));
-    const hostedModel = readHostedModel(stored) ?? null;
-
-    const eligibility = evaluateHostedEligibility({
-      provider,
-      hasApiKey,
-      model: hostedModel ?? undefined,
-      localOnly: isLocalOnlyMode(),
-      referenceFilesScopeAllowed: referenceFilesScopeAllowed(),
-      // Same input retrieval passes, or the panel reports a loopback custom
-      // endpoint as blocked in local-only mode while retrieval uses it.
-      customEndpoint: provider === 'custom' ? (settings.get('customRerankerEndpoint') || undefined) : undefined,
-    });
-
-    // The built-in, described honestly: "bundled" is not the same as "loadable".
-    //
-    // Read from BUILT_IN_RERANKER rather than written out here. The name and id
-    // used to be a literal on this line, and when the bundled model changed on
-    // 2026-09-04 it kept saying "BGE Reranker Base" — one of three copies that
-    // drifted the same day (the preflight carried a fourth). One export, so the
-    // next swap cannot leave a stale name on a panel.
-    const { BUILT_IN_RERANKER } = require('./rag/rerankerModelCatalog') as typeof import('./rag/rerankerModelCatalog');
-    let builtIn: any = { id: BUILT_IN_RERANKER.id, name: BUILT_IN_RERANKER.name, bundled: true };
-
-    // Which LOCAL model is actually selected, if any.
-    //
-    // `builtIn` describes the BUNDLED model and nothing else, so reporting it as
-    // the effective local reranker was wrong the moment a catalogue model could
-    // be chosen: selecting Jina v3.5 or ms-marco left this panel saying
-    // "BGE Reranker Base" while the seam ran something else entirely. Verified
-    // against the running app — `effective` stayed `local:bge-reranker-base`
-    // through both an ONNX and a GGUF selection.
-    let selectedLocal: { id: string; name: string } | null = null;
-    try {
-      const selectedId = stored.localModelId;
-      if (typeof selectedId === 'string' && selectedId) {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const { findCatalogModel } = require('./rag/rerankerModelCatalog') as typeof import('./rag/rerankerModelCatalog');
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const { statusOf } = require('./services/reranking/localModelInstaller') as typeof import('./services/reranking/localModelInstaller');
-        const entry = findCatalogModel(selectedId);
-        // Installed AND supported, because that is what the seam requires to
-        // actually use it — a half-downloaded model falls back to the bundled
-        // one, and the panel should say so rather than name the selection.
-        if (entry && entry.supported && statusOf(entry).state === 'installed') {
-          selectedLocal = { id: entry.id, name: entry.name };
-        }
-      }
-    } catch { /* an unreadable catalogue means "the bundled one", same as no selection */ }
-
-    try {
-      const { getLocalReranker } = require('./rag/LocalReranker');
-      const local = getLocalReranker();
-      builtIn = {
-        ...builtIn,
-        // isCached() is an fs.existsSync check. isAvailable() is NOT a
-        // question — it calls ensureLoaded(), so asking it here made opening
-        // this settings tab load the ONNX model, and on a first run download
-        // it. The panel then sat on its skeletons until that finished.
-        cached: local ? await local.isCached?.() : false,
-        available: local ? Boolean(local.isLoaded?.()) : false,
-      };
-    } catch { /* leave the defaults; an unreadable local reranker is not an error here */ }
-
-    // Which reranker would actually run right now, resolved the same way the
-    // retrieval path resolves it — so the panel cannot disagree with reality.
-    let activeExtensionId: string | null = null;
-    try {
-      const { getRerankerRegistry } = require('./services/reranking/RerankerRegistry');
-      activeExtensionId = getRerankerRegistry().activeExtensionId();
-    } catch { /* no registry: the built-in owns the seam */ }
-
-    const effective = eligibility.eligible
-      ? { kind: provider, id: hostedModel }
-      : activeExtensionId
-        ? { kind: 'extension', id: activeExtensionId }
-        : { kind: 'local', id: selectedLocal?.id ?? builtIn.id };
-
-    return {
-      provider,
-      openrouterModel: stored.openrouterModel ?? null,
-      jinaModel: stored.jinaModel ?? null,
-      voyageModel: stored.voyageModel ?? null,
-      nativelyModel: stored.nativelyModel ?? null,
-      hostedModel,
-      candidateCount: stored.candidateCount ?? null,
-      // The pool an untouched install actually reranks. Reported rather than
-      // duplicated in the renderer, which used to hardcode 15 while retrieval
-      // used 30 — so the control displayed a number nothing honoured and every
-      // selectable value silently narrowed the pool.
-      candidateCountDefault: RERANK_CANDIDATE_POOL,
-      fallbackToLocal: stored.fallbackToLocal === true,
-      hasApiKey,
-      eligible: eligibility.eligible,
-      ineligibleReason: eligibility.reason ?? null,
-      ineligibleMessage: eligibility.reason ? describeIneligibility(eligibility.reason) : null,
-      builtIn,
-      /** The catalogue model in use, when one is selected AND installed. */
-      selectedLocal,
-      effective,
-      lastTest: stored.lastTest ?? null,
-      customModel: stored.customModel ?? settings.get('customRerankerModel') ?? null,
-      customEndpoint: settings.get('customRerankerEndpoint') ?? null,
-      hasCustomKey: Boolean(CredentialsManager.getInstance().getCustomRerankerApiKey?.()),
-    };
-  });
-
-  safeHandle('reranker:set-config', async (_evt, next: {
-    provider?: 'local' | 'natively' | 'openrouter' | 'jina' | 'voyage' | 'custom';
-    openrouterModel?: string;
-    jinaModel?: string;
-    voyageModel?: string;
-    nativelyModel?: string;
-    customModel?: string;
-    candidateCount?: number;
-    fallbackToLocal?: boolean;
-  }) => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    const settings = SettingsManager.getInstance();
-    const current = (settings.get('reranker') as any) || {};
-
-    const merged: any = { ...current };
-    if (next.provider === 'local' || next.provider === 'natively' || next.provider === 'openrouter' || next.provider === 'jina' || next.provider === 'voyage' || next.provider === 'custom') {
-      merged.provider = next.provider;
-    }
-    if (typeof next.openrouterModel === 'string') merged.openrouterModel = next.openrouterModel.trim() || undefined;
-    if (typeof next.jinaModel === 'string') merged.jinaModel = next.jinaModel.trim() || undefined;
-    if (typeof next.voyageModel === 'string') merged.voyageModel = next.voyageModel.trim() || undefined;
-    if (typeof next.nativelyModel === 'string') merged.nativelyModel = next.nativelyModel.trim() || undefined;
-    if (typeof next.customModel === 'string') {
-      merged.customModel = next.customModel.trim() || undefined;
-      settings.set('customRerankerModel', merged.customModel);
-    }
-    if (typeof next.fallbackToLocal === 'boolean') merged.fallbackToLocal = next.fallbackToLocal;
-    // Clamp rather than reject: a nonsensical depth should not be storable, and
-    // silently keeping the old value is less confusing than an error toast.
-    if (Number.isFinite(next.candidateCount)) {
-      merged.candidateCount = Math.max(1, Math.min(RERANK_CANDIDATE_POOL, Math.floor(next.candidateCount as number)));
-    }
-
-    if (!settings.set('reranker', merged)) {
-      return { success: false, error: 'settings_store_degraded' };
-    }
-    return { success: true, reranker: merged };
-  });
-
-  safeHandle('reranker:set-hosted-key', async (_evt, provider: string, key: string) => {
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const cm = CredentialsManager.getInstance();
-    // Natively is not bring-your-own-key: it runs on the API key the user
-    // already configured for the app. Falling through here would have written
-    // that key into the OPENROUTER credential slot — silently replacing a real
-    // OpenRouter key with one that cannot authenticate to OpenRouter, and
-    // breaking BYOK reranking, embeddings and generation together.
-    if (provider === 'natively') {
-      return {
-        success: false,
-        error: 'not_byok',
-        message: 'The Natively reranker uses your Natively API key. Set it in the Natively API section.',
-      };
-    }
-    // Explicit per provider: the old two-way ternary would have written a
-    // Voyage key into the OpenRouter slot. Voyage shares the embedding key.
-    const saved = provider === 'jina'
-      ? cm.setJinaApiKey(key || '')
-      : provider === 'voyage'
-        ? cm.setVoyageApiKey(key || '')
-        : cm.setOpenrouterApiKey(key || '');
-    if (saved === false) {
-      return { success: false, error: 'credential_store_degraded', message: 'Could not save the key. Your credential store is unavailable.' };
-    }
-    // The credential is saved; the activation it triggers is what makes the
-    // provider ACTIVE. Answer only once that settled, or the panel's own
-    // refreshStatus() — which fires the moment this resolves — reads settings
-    // the activation has not written yet. Measured live: save 2ms, activation
-    // under a second (one OpenRouter catalogue fetch).
-    await cm.whenHostedRetrievalSettled();
-    return { success: true };
-  });
-
-  safeHandle('reranker:hosted-providers', async () => {
-    const { HOSTED_RERANK_PROVIDERS } = require('./rag/hostedRerankProviders');
-    const { readHostedApiKey } = require('./services/reranking/rerankerConfig');
-    return {
-      providers: Object.values(HOSTED_RERANK_PROVIDERS).map((p: any) => ({
-        id: p.id, name: p.name, keyUrl: p.keyUrl, keyPlaceholder: p.keyPlaceholder,
-        staticCatalogue: p.staticCatalogue, models: p.models,
-        // Presence only — the key never crosses this boundary.
-        hasApiKey: Boolean(readHostedApiKey(p.id)),
-      })),
-    };
-  });
-
-  safeHandle('reranker:set-openrouter-key', async (_evt, key: string) => {
-    // The SAME credential the embedding and generation paths use. One
-    // OPENROUTER_API_KEY, not a second copy owned by this panel.
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const saved = CredentialsManager.getInstance().setOpenrouterApiKey(key || '');
-    if (saved === false) {
-      return { success: false, error: 'credential_store_degraded', message: 'Could not save the key. Your credential store is unavailable.' };
-    }
-    // The credential is saved; the activation it triggers is what makes the
-    // provider ACTIVE. Answer only once that settled, or the panel's own
-    // refreshStatus() — which fires the moment this resolves — reads settings
-    // the activation has not written yet. Measured live: save 2ms, activation
-    // under a second (one OpenRouter catalogue fetch).
-    await CredentialsManager.getInstance().whenHostedRetrievalSettled();
-    return { success: true };
-  });
-
-  safeHandle('reranker:set-custom-endpoint', async (_evt, input: { url?: string; apiKey?: string }) => {
-    const { normalizeCustomBaseUrl } = require('./rag/providers/CustomEmbeddingProvider');
-    const { SettingsManager } = require('./services/SettingsManager');
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const settings = SettingsManager.getInstance();
-
-    const raw = (input?.url || '').trim();
-    const normalized = raw ? normalizeCustomBaseUrl(raw) : '';
-    if (raw && !normalized) {
-      return { success: false, error: 'invalid_url', message: 'That does not look like a valid URL. Example: http://localhost:1234' };
-    }
-
-    if (!settings.set('customRerankerEndpoint', normalized || undefined)) {
-      return { success: false, error: 'settings_store_degraded', message: 'Could not save the endpoint. Your settings store is unavailable.' };
-    }
-    if (input?.apiKey !== undefined) {
-      const saved = CredentialsManager.getInstance().setCustomRerankerApiKey(input.apiKey || '');
-      if (saved === false) {
-        return { success: false, error: 'credential_store_degraded', message: 'Could not save the token. Your credential store is unavailable.' };
-      }
-    }
-
-    const { listCustomRerankModels } = require('./rag/customRerankModels');
-    const models = normalized
-      ? await listCustomRerankModels(normalized, CredentialsManager.getInstance().getCustomRerankerApiKey?.())
-      : [];
-    return {
-      success: true,
-      endpoint: normalized || null,
-      models,
-      reachable: models.length > 0,
-    };
-  });
-
-  safeHandle('reranker:get-custom-models', async () => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const endpoint = SettingsManager.getInstance().get('customRerankerEndpoint') || '';
-    if (!endpoint) return [];
-    const { listCustomRerankModels } = require('./rag/customRerankModels');
-    return await listCustomRerankModels(endpoint, CredentialsManager.getInstance().getCustomRerankerApiKey?.());
-  });
-
-  safeHandle('reranker:test', async (_evt, choice?: { model?: string }) => {
-    // Sends ONE real rerank request through the exact path retrieval uses, so a
-    // green test cannot pass while the real call fails. A cheaper probe (a
-    // /models read, say) would prove only that the key exists.
-    const { SettingsManager } = require('./services/SettingsManager');
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const {
-      isLocalOnlyMode, referenceFilesScopeAllowed, describeIneligibility,
-    } = require('./services/reranking/rerankerConfig');
-    const { OpenRouterReranker } = require('./services/reranking/OpenRouterReranker');
-
-    const settings = SettingsManager.getInstance();
-    const stored = (settings.get('reranker') as any) || {};
-    const { readHostedApiKey, readHostedModel } = require('./services/reranking/rerankerConfig');
-    const { hostedRerankProvider } = require('./rag/hostedRerankProviders');
-    const provider = ['custom', 'jina', 'voyage', 'natively'].includes(stored.provider) ? stored.provider : 'openrouter';
-    const descriptor = provider === 'custom' ? null : hostedRerankProvider(provider);
-    const model = (choice?.model || readHostedModel(stored) || '').trim();
-
-    // The privacy gate applies to the test too. A "Test connection" button that
-    // ignores it would be the one request a local-only user never consented to.
-    // A custom endpoint is exempt only when it is loopback / private-network —
-    // the same verdict retrieval uses (customRerankPrivacyBlock).
-    {
-      const { customRerankPrivacyBlock } = require('./services/reranking/rerankerConfig');
-      const blocked = provider === 'custom'
-        ? customRerankPrivacyBlock({
-            customEndpoint: settings.get('customRerankerEndpoint') || undefined,
-            localOnly: isLocalOnlyMode(),
-            referenceFilesScopeAllowed: referenceFilesScopeAllowed(),
-          })
-        : isLocalOnlyMode() ? 'local-only-mode'
-        : !referenceFilesScopeAllowed() ? 'reference-files-scope-denied'
-        : null;
-      if (blocked) return { success: false, error: blocked, message: describeIneligibility(blocked) };
-    }
-
-    const baseUrl = provider === 'custom'
-      ? (settings.get('customRerankerEndpoint') || '')
-      : descriptor?.baseUrl;
-
-    if (!baseUrl) {
-      return { success: false, error: 'no_endpoint', message: 'No endpoint is configured for this reranker provider.' };
-    }
-
-    const reranker = new OpenRouterReranker({
-      baseUrl,
-      providerId: provider,
-      allowAnonymousApiKey: provider === 'custom',
-      wire: descriptor?.wire,
-      getApiKey: () => readHostedApiKey(provider),
-      getModel: () => model,
-    });
-
-    // A deterministic probe with an obvious right answer, so the check is "did
-    // it rank sensibly", not merely "did it return 200" — sized and written to
-    // match what production sends, because the latency measured here is what
-    // describeRerankLatencyFit judges. Three short sentences measured a
-    // workload nothing runs; see rerankProbe.ts.
-    const probe = buildRerankProbe(resolveRerankPoolSize());
-    const { query, documents } = probe;
-
-    try {
-      const { order, stats } = await reranker.rerankOrThrow(query, documents);
-      const scoresFinite = order.every((o: any) => Number.isFinite(o.score));
-      const indicesValid = order.every((o: any) => o.index >= 0 && o.index < documents.length);
-      const rankedFirst = order[0]?.index;
-
-      // "ok, 2052ms" was true and useless: it never said that 2052ms lost to
-      // the rerank budget on every query, so a model that could not affect a
-      // single answer reported success. Report the fit alongside the latency.
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { describeRerankLatencyFit } = require('./services/reranking/rerankBudget') as typeof import('./services/reranking/rerankBudget');
-      const budgetFit = describeRerankLatencyFit(stats.requestLatencyMs);
-
-      const result = {
-        success: true,
-        model,
-        latencyMs: stats.requestLatencyMs,
-        costUsd: stats.costUsd ?? null,
-        budgetFit,
-        scoresFinite,
-        indicesValid,
-        // Reported, never enforced: a model that ranks this "wrong" is odd but
-        // is not broken, and refusing to save on it would be overreach.
-        rankedExpectedFirst: rankedFirst === probe.expectedIndex,
-      };
-      // The probe result is real whether or not it can be cached. Reporting
-      // `success: false` here would misdescribe a connection that genuinely
-      // worked — but silently claiming the record persisted is the bug
-      // RefusedSettingWriteReported2026_08_21 exists to catch. So the outcome
-      // and the persistence are reported separately.
-      const persisted = settings.set('reranker', {
-        ...stored,
-        lastTest: { at: new Date().toISOString(), model, latencyMs: stats.requestLatencyMs, ok: true },
-      });
-      return persisted ? result : { ...result, persistError: 'settings_store_degraded' };
-    } catch (e: any) {
-      const kind = e?.kind || 'network';
-      // Same reasoning as the success path: a refused cache write must not be
-      // silent, but it also must not overwrite the real reason the test failed.
-      const persisted = settings.set('reranker', {
-        ...stored,
-        lastTest: { at: new Date().toISOString(), model, latencyMs: 0, ok: false, failure: kind },
-      });
-      if (!persisted) {
-        console.warn('[reranking] could not record the last test result: settings_store_degraded');
-      }
-      // e.message is already a describeFailure() sentence and carries no key.
-      return { success: false, error: kind, message: String(e?.message || 'The rerank request failed.') };
-    }
-  });
-
-  // ── Direct reranker model install ────────────────────────────────────────
-  //
-  // Downloading a model without staging an extension folder. Two shapes, and
-  // the difference is not cosmetic:
-  //
-  //   ONNX  — lands in <userData>/local-models/<org>/<name>/, which is the
-  //           directory LocalReranker already searches FIRST. Core runs it with
-  //           the cross-encoder runtime it already ships for bge; there is no
-  //           new adapter and no new dependency.
-  //   GGUF  — Core has no llama.cpp. Downloading one into a Core directory
-  //           would produce hundreds of megabytes nothing can execute, so these
-  //           route through the owning extension's ModelStore, which is also
-  //           what keeps the LicenseLedger gate intact for Jina's CC-BY-NC-4.0.
-
-  const localModelDownloads = new Map<string, AbortController>();
-
-  /** Progress for one model's row, at most five times a second. */
-  const modelProgressEmitter = (sender: any, channel: string, id: string) => {
-    let lastSent = 0;
-    return (p: { fraction: number; currentFile: string; phase?: string }) => {
-      const now = Date.now();
-      if (now - lastSent < 200 && p.fraction < 1) return;
-      lastSent = now;
-      try { sender?.send(channel, { id, fraction: p.fraction, currentFile: p.currentFile, phase: p.phase }); } catch { /* window gone */ }
-    };
-  };
-
-  /**
-   * Hash an installed reranker's files and fetch again whatever is damaged.
-   * Shared by activation and the row's "Check files" button: the list is
-   * length-only, so same-size damage is invisible until one of them runs.
-   */
-  type FileCheckOutcome = { ok: boolean; busy?: boolean; repaired: string[]; error?: string; threw?: boolean };
-  const checkLocalRerankerFiles = async (sender: any, id: string): Promise<FileCheckOutcome> => {
-    if (localModelDownloads.has(id)) return { ok: false, busy: true, repaired: [] };
-    const controller = new AbortController();
-    localModelDownloads.set(id, controller);
-    // Only the loaded model holds its files open. Both runtimes load again on
-    // the next rerank.
-    const dropIfLoaded = (why: string) => {
-      const { SettingsManager } = require('./services/SettingsManager');
-      const stored = (SettingsManager.getInstance().get('reranker') as any) || {};
-      if (stored.localModelId !== id) return;
-      require('./rag/LocalReranker').reloadLocalReranker(why);
-      try { require('./services/reranking/rerankerConfig').resetLocalGgufPort(); } catch { /* no cached port to drop */ }
-    };
-    try {
-      const { checkAndRepairCatalogModel } = require('./services/reranking/localModelInstaller');
-      const result = await checkAndRepairCatalogModel(id, modelProgressEmitter(sender, 'reranker:model-progress', id), controller.signal, {
-        beforeRepair: () => dropIfLoaded('model files are being repaired'),
-      });
-      if (!result.ok) console.warn(`[IPC reranker] file check for ${id} did not pass:`, result.error ?? '(no reason reported)');
-      // A rerank that arrived while the files were being fetched loaded the
-      // damaged copy again. Drop it, or "Repaired" would describe the disk and
-      // not what is running.
-      if (result.ok && (result.repaired?.length ?? 0) > 0) {
-        try { dropIfLoaded('model files were repaired'); } catch { /* it loads the repaired files at the next restart */ }
-      }
-      return { ok: result.ok, repaired: result.repaired ?? [], error: result.error };
-    } catch (e: any) {
-      console.warn(`[IPC reranker] file check for ${id} threw:`, e?.message || e);
-      return { ok: false, repaired: [], error: String(e?.message || e), threw: true };
-    } finally {
-      localModelDownloads.delete(id);
-    }
-  };
-
-  const modelBusyMessage = (modelName: string) => `${modelName} is still being downloaded or checked. Try again when it finishes.`;
-
-  /**
-   * What the row says when a check could not leave the model intact. The
-   * reason is worded here and logged above; a cancelled check is not a failure
-   * and carries no message.
-   */
-  const fileCheckFailure = (modelName: string, files: FileCheckOutcome) => {
-    if (files.busy) return { success: false, error: 'already_downloading', message: modelBusyMessage(modelName) };
-    const { describeModelTransferFailure } = require('./services/extensions/modelTransferFailure');
-    const { kind, message } = describeModelTransferFailure(modelName, files.error, files.threw ? 'check' : 'repair');
-    if (message === null) return { success: false, error: 'cancelled' };
-    return { success: false, error: kind === 'not-installed' ? 'not_installed' : 'files_damaged', message };
-  };
-
-  /** The same for the row's Download button. */
-  const modelDownloadFailure = (channel: string, modelName: string, raw: unknown) => {
-    console.warn(`[IPC ${channel}] ${modelName} did not download:`, raw ?? '(no reason reported)');
-    const { describeModelTransferFailure } = require('./services/extensions/modelTransferFailure');
-    const { message } = describeModelTransferFailure(modelName, raw, 'download');
-    return message === null ? { success: false, error: 'cancelled' } : { success: false, error: 'download_failed', message };
-  };
-
-  safeHandle('reranker:list-local-models', async () => {
-    const { listCatalogStatus } = require('./services/reranking/localModelInstaller');
-    const { SettingsManager } = require('./services/SettingsManager');
-    const selectedId = ((SettingsManager.getInstance().get('reranker') as any) || {}).localModelId ?? null;
-
-    // Which GGUF models could actually run: their extension installed AND the
-    // binary present. Reported rather than assumed, so nothing reads "Ready"
-    // for a file that cannot be executed.
-    let installedExtensions: string[] = [];
-    try {
-      const manager = extensionManager();
-      installedExtensions = manager ? manager.list().map((r: any) => r.id) : [];
-    } catch { /* extensions unavailable */ }
-
-    const models = listCatalogStatus().map((m: any) => ({
-      id: m.id,
-      name: m.name,
-      runtime: m.runtime,
-      repo: m.repo,
-      params: m.params,
-      note: m.note,
-      bytes: m.bytes,
-      recommended: m.recommended === true,
-      license: m.license,
-      state: m.status.state,
-      bytesOnDisk: m.status.bytesOnDisk,
-      selected: selectedId === m.id,
-      extensionId: m.extensionId ?? null,
-      extensionInstalled: m.extensionId ? installedExtensions.includes(m.extensionId) : null,
-      requiresBinary: m.requiresBinary ?? null,
-      supported: m.supported,
-      unsupportedReason: m.unsupportedReason ?? null,
-      // Core runs both runtimes now: ONNX through transformers.js, GGUF
-      // through llama.cpp. Only `supported` gates activation.
-      activatable: m.supported,
-    }));
-
-    return { models, selectedId, builtInSelected: !selectedId };
-  });
-
-  safeHandle('reranker:install-local-model', async (event: any, id: string) => {
-    const { findCatalogModel } = require('./rag/rerankerModelCatalog');
-    const model = findCatalogModel(id);
-    if (!model) return { success: false, error: 'unknown_model' };
-    if (localModelDownloads.has(id)) return { success: false, error: 'already_downloading', message: modelBusyMessage(model.name) };
-
-    const emit = modelProgressEmitter(event?.sender, 'reranker:model-progress', id);
-
-    const controller = new AbortController();
-    localModelDownloads.set(id, controller);
-    try {
-      const { installCatalogModel } = require('./services/reranking/localModelInstaller');
-      const result = await installCatalogModel(id, emit, controller.signal);
-      if (!result.ok) return modelDownloadFailure('reranker:install-local-model', model.name, result.error);
-      return { success: true, digests: result.digests };
-    } catch (e: any) {
-      return modelDownloadFailure('reranker:install-local-model', model.name, e?.message || e);
-    } finally {
-      localModelDownloads.delete(id);
-    }
-  });
-
-  safeHandle('reranker:verify-local-model', async (event: any, id: string) => {
-    const { findCatalogModel } = require('./rag/rerankerModelCatalog');
-    const model = findCatalogModel(id);
-    if (!model) return { success: false, error: 'unknown_model' };
-    const files = await checkLocalRerankerFiles(event?.sender, id);
-    if (!files.ok) return fileCheckFailure(model.name, files);
-    return { success: true, repaired: files.repaired };
-  });
-
-  safeHandle('reranker:cancel-local-model', async (_evt, id: string) => {
-    const controller = localModelDownloads.get(id);
-    if (!controller) return { success: false, error: 'not_downloading' };
-    controller.abort();
-    return { success: true };
-  });
-
-  safeHandle('reranker:remove-local-model', async (_evt, id: string) => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    const settings = SettingsManager.getInstance();
-    const stored = (settings.get('reranker') as any) || {};
-    // Never delete the model that is currently in use — the app would be left
-    // pointing at a directory that no longer exists.
-    if (stored.localModelId === id) {
-      return { success: false, error: 'in_use', message: 'This reranker is in use. Choose another one before removing it.' };
-    }
-    // Not while its files are being downloaded, hashed or repaired: the check
-    // would read the vanished files as damaged and fetch the model back. The
-    // row disables Remove meanwhile, but only for as long as the panel that
-    // started it stays open.
-    if (localModelDownloads.has(id)) {
-      const { findCatalogModel } = require('./rag/rerankerModelCatalog');
-      return { success: false, error: 'already_downloading', message: modelBusyMessage(findCatalogModel(id)?.name ?? 'This model') };
-    }
-    const { removeCatalogModel } = require('./services/reranking/localModelInstaller');
-    const res = removeCatalogModel(id);
-    return { success: res.ok, message: res.error };
-  });
-
-  safeHandle('reranker:use-local-model', async (event: any, id: string | null) => {
-    // Activation VALIDATES before it commits. The previous reranker stays in
-    // place unless the new one has actually loaded and produced a sane ranking,
-    // so a bad model can never leave the app without a working reranker.
-    const { SettingsManager } = require('./services/SettingsManager');
-    const { findCatalogModel } = require('./rag/rerankerModelCatalog');
-    const { statusOf } = require('./services/reranking/localModelInstaller');
-    const { reloadLocalReranker, getLocalReranker } = require('./rag/LocalReranker');
-
-    const settings = SettingsManager.getInstance();
-
-    if (id !== null) {
-      const model = findCatalogModel(id);
-      if (!model) return { success: false, error: 'unknown_model' };
-      if (!model.supported) {
-        return { success: false, error: 'not_supported', message: model.unsupportedReason ?? `${model.name} is not supported by this build.` };
-      }
-      const status = statusOf(model);
-      if (status.state !== 'installed') {
-        return { success: false, error: 'not_installed', message: `${model.name} is not fully downloaded (missing ${status.missing.join(', ')}).` };
-      }
-      // "Installed" above is by length. Hash the files before trusting them
-      // with the user's retrieval: a damaged model can still load and return
-      // numbers, which is all the self-test below can see.
-      const files = await checkLocalRerankerFiles(event?.sender, id);
-      if (!files.ok) return fileCheckFailure(model.name, files);
-    }
-
-    // Read AFTER the check, never before it: the check hashes for seconds and
-    // can download for minutes, and writing back a snapshot taken before that
-    // would undo whatever else was saved under this key in the meantime.
-    const stored = (settings.get('reranker') as any) || {};
-    const previous = stored.localModelId ?? null;
-
-    if (!settings.set('reranker', { ...stored, localModelId: id })) {
-      return { success: false, error: 'settings_store_degraded' };
-    }
-    // The constructor reads the setting, so the switch only happens once the
-    // old instance is disposed and dropped. The GGUF port caches by model path,
-    // so it needs the same nudge.
-    reloadLocalReranker('reranker model changed');
-    try {
-      const { resetLocalGgufPort } = require('./services/reranking/rerankerConfig');
-      resetLocalGgufPort();
-    } catch { /* no cached port to drop */ }
-
-    try {
-      // Self-test through whichever runtime will actually serve it, so a green
-      // activation means the real path works rather than a proxy for it.
-      const { findCatalogModel: findModel } = require('./rag/rerankerModelCatalog');
-      const chosen = id ? findModel(id) : null;
-      const reranker = chosen?.runtime === 'gguf'
-        ? (() => {
-            const { buildLocalGgufPort } = require('./services/reranking/rerankerConfig');
-            const port = buildLocalGgufPort();
-            if (!port) throw new Error('the GGUF runtime could not be prepared for this model');
-            return port;
-          })()
-        : getLocalReranker();
-      const ranked = await reranker.rerank(
-        'What is the capital city of France?',
-        ['Paris is the capital and most populous city of France.', 'The Rhine is a river in Central and Western Europe.'],
-      );
-      const ok = Array.isArray(ranked) && ranked.length === 2
-        && ranked.every((r: any) => Number.isFinite(r.score));
-      if (!ok) {
-        // rerank() fails closed, so "no ranking" can mean the runtime never
-        // started. Ask the port why instead of blaming the model.
-        const { describeRerankActivationFailure } = require('./services/reranking/rerankActivationFailure');
-        const rawFailure = (reranker as { lastFailure?: string | null }).lastFailure;
-        console.warn('[IPC reranker:use-local-model] self-test returned no ranking:', rawFailure ?? '(no reason reported)');
-        throw new Error(describeRerankActivationFailure(rawFailure));
-      }
-
-      return { success: true, activeId: id, topIndex: ranked[0].index };
-    } catch (e: any) {
-      // Roll back to whatever was working before — and only CLAIM the rollback
-      // if the write actually landed. The success path a few lines up already
-      // treats a refused `settings.set` as a hard failure
-      // ('settings_store_degraded'); this path discarded the same return value,
-      // so a degraded store left the FAILED model stored while telling the user
-      // their previous reranker was still active.
-      const reverted = settings.set('reranker', { ...stored, localModelId: previous });
-      reloadLocalReranker(
-        reverted ? 'activation failed; reverted' : 'activation failed; revert was refused',
-      );
-      return {
-        success: false,
-        error: 'activation_failed',
-        message: reverted
-          ? `Couldn't activate this reranker: ${String(e?.message || e)}. Your previous reranker is still active.`
-          : `Couldn't activate this reranker: ${String(e?.message || e)}. The previous setting could not be restored either, so reranking may be unavailable until you choose one again.`,
-      };
-    }
-  });
-
-  // ── Local Embedding Models (Bundled & Downloadable) ──────────────────────
-  const localEmbeddingDownloads = new Map<string, AbortController>();
-
-  /** The embedding twin of checkLocalRerankerFiles. The bundled model is left alone (see the installer). */
-  const checkLocalEmbeddingFiles = async (sender: any, id: string): Promise<FileCheckOutcome> => {
-    if (localEmbeddingDownloads.has(id)) return { ok: false, busy: true, repaired: [] };
-    const controller = new AbortController();
-    localEmbeddingDownloads.set(id, controller);
-    try {
-      const { checkAndRepairEmbeddingCatalogModel } = require('./services/embeddings/localEmbeddingModelInstaller');
-      const result = await checkAndRepairEmbeddingCatalogModel(id, modelProgressEmitter(sender, 'embedding:model-progress', id), controller.signal);
-      if (!result.ok) console.warn(`[IPC embedding] file check for ${id} did not pass:`, result.error ?? '(no reason reported)');
-      return { ok: result.ok, repaired: result.repaired ?? [], error: result.error };
-    } catch (e: any) {
-      console.warn(`[IPC embedding] file check for ${id} threw:`, e?.message || e);
-      return { ok: false, repaired: [], error: String(e?.message || e), threw: true };
-    } finally {
-      localEmbeddingDownloads.delete(id);
-    }
-  };
-  /** How long a probe/test model waits for an ONNX session slot before failing fast. */
-  const LOCAL_EMBEDDING_PROBE_SLOT_WAIT_MS = 5_000;
-
-  safeHandle('embedding:list-local-models', async () => {
-    const { listEmbeddingCatalogStatus } = require('./services/embeddings/localEmbeddingModelInstaller');
-    const { SettingsManager } = require('./services/SettingsManager');
-    const settings = SettingsManager.getInstance();
-    const storedEmbedding = (settings.get('embedding') as any) || {};
-    const isLocalProvider = (storedEmbedding.provider || 'local') === 'local';
-    const { BUNDLED_CATALOG_ID } = require('./rag/embeddingModelCatalog');
-    const { isBundledLocalModelId } = require('./rag/bundledLocalEmbedding');
-    // A saved id that names a PREVIOUSLY bundled model (a released install
-    // stored 'Xenova/all-MiniLM-L6-v2' as `embedding.model`) is served by the
-    // bundled model, so it must show the bundled row as selected, not the MiniLM
-    // download row that happens to share its repo.
-    const rawSelectedId = isLocalProvider
-      ? (settings.get('localEmbeddingModelId') || storedEmbedding.localModelId || storedEmbedding.model || BUNDLED_CATALOG_ID)
-      : null;
-    const selectedId = rawSelectedId && isBundledLocalModelId(rawSelectedId) ? BUNDLED_CATALOG_ID : rawSelectedId;
-
-    // Pre-read the acknowledged set once, outside the map.
-    const ackedSet: unknown = settings.get('embeddingCatalogAcknowledged');
-    const acknowledgedIds: string[] = Array.isArray(ackedSet) ? (ackedSet as string[]) : [];
-
-    const models = listEmbeddingCatalogStatus().map((m: any) => ({
-      id: m.id,
-      name: m.name,
-      runtime: m.runtime,
-      repo: m.repo,
-      params: m.params,
-      note: m.note,
-      bytes: m.bytes,
-      dimensions: m.dimensions,
-      supportedDimensions: m.supportedDimensions,
-      contextLength: m.contextLength,
-      recommended: m.recommended === true,
-      bundled: m.bundled === true,
-      license: m.license,
-      /** Whether the user has accepted this model's licence (always true when requiresAcknowledgement is false). */
-      acknowledged: !m.license?.requiresAcknowledgement || acknowledgedIds.includes(m.id),
-      state: m.status.state,
-      bytesOnDisk: m.status.bytesOnDisk,
-      selected: isLocalProvider && (selectedId === m.id || selectedId === m.repo),
-      supported: m.supported,
-      unsupportedReason: m.unsupportedReason ?? null,
-      activatable: m.supported,
-    }));
-
-    return { models, selectedId, builtInSelected: selectedId === BUNDLED_CATALOG_ID };
-  });
-
-  safeHandle('embedding:install-local-model', async (event: any, id: string) => {
-    const { findEmbeddingCatalogModel } = require('./rag/embeddingModelCatalog');
-    const model = findEmbeddingCatalogModel(id);
-    if (!model) return { success: false, error: 'unknown_model' };
-    if (localEmbeddingDownloads.has(id)) return { success: false, error: 'already_downloading', message: modelBusyMessage(model.name) };
-
-    // License gate: models that require explicit acknowledgement must not be
-    // installed until the user has confirmed in the UI.
-    if (model.license?.requiresAcknowledgement) {
-      const { SettingsManager } = require('./services/SettingsManager');
-      const ackedSet: string[] = (SettingsManager.getInstance().get('embeddingCatalogAcknowledged') as any) ?? [];
-      if (!Array.isArray(ackedSet) || !ackedSet.includes(id)) {
-        return {
-          success: false,
-          error: 'license_not_acknowledged',
-          message: `${model.name} requires licence acknowledgement (${model.license.spdx}). Please accept the licence terms before installing.`,
-          requiresAcknowledgement: true,
-          licenseUrl: model.license.url,
-          spdx: model.license.spdx,
-        };
-      }
-    }
-
-    const emit = modelProgressEmitter(event?.sender, 'embedding:model-progress', id);
-
-    const controller = new AbortController();
-    localEmbeddingDownloads.set(id, controller);
-    try {
-      const { installEmbeddingCatalogModel } = require('./services/embeddings/localEmbeddingModelInstaller');
-      const result = await installEmbeddingCatalogModel(id, emit, controller.signal);
-      if (!result.ok) return modelDownloadFailure('embedding:install-local-model', model.name, result.error);
-      return { success: true, digests: result.digests };
-    } catch (e: any) {
-      return modelDownloadFailure('embedding:install-local-model', model.name, e?.message || e);
-    } finally {
-      localEmbeddingDownloads.delete(id);
-    }
-  });
-
-  safeHandle('embedding:cancel-local-model', async (_evt, id: string) => {
-    const controller = localEmbeddingDownloads.get(id);
-    if (!controller) return { success: false, error: 'not_downloading' };
-    controller.abort();
-    return { success: true };
-  });
-
-  safeHandle('embedding:remove-local-model', async (_evt, id: string) => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    const settings = SettingsManager.getInstance();
-    const currentId = settings.get('localEmbeddingModelId');
-    if (currentId === id) {
-      return { success: false, error: 'in_use', message: 'This embedding model is in use. Choose another one before removing it.' };
-    }
-    // Not while its files are being downloaded, hashed or repaired (see the reranker's twin).
-    if (localEmbeddingDownloads.has(id)) {
-      const { findEmbeddingCatalogModel } = require('./rag/embeddingModelCatalog');
-      return { success: false, error: 'already_downloading', message: modelBusyMessage(findEmbeddingCatalogModel(id)?.name ?? 'This model') };
-    }
-    const { removeEmbeddingCatalogModel } = require('./services/embeddings/localEmbeddingModelInstaller');
-    const res = removeEmbeddingCatalogModel(id);
-    return { success: res.ok, message: res.error };
-  });
-
-  safeHandle('embedding:verify-local-model', async (event: any, id: string) => {
-    const { findEmbeddingCatalogModel } = require('./rag/embeddingModelCatalog');
-    const model = findEmbeddingCatalogModel(id);
-    if (!model) return { success: false, error: 'unknown_model' };
-    const files = await checkLocalEmbeddingFiles(event?.sender, id);
-    if (!files.ok) return fileCheckFailure(model.name, files);
-    // The running index keeps the copy it loaded. Unlike the reranker there is
-    // no cheap way to make it load the repaired files, so say so instead.
-    const { SettingsManager } = require('./services/SettingsManager');
-    const settings = SettingsManager.getInstance();
-    const activeId = settings.get('localEmbeddingModelId') ?? (settings.get('embedding') as any)?.localModelId ?? null;
-    return { success: true, repaired: files.repaired, restartToApply: files.repaired.length > 0 && activeId === id };
-  });
-
-  safeHandle('embedding:use-local-model', async (event: any, id: string | null) => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    const { findEmbeddingCatalogModel } = require('./rag/embeddingModelCatalog');
-    const { statusOf } = require('./services/embeddings/localEmbeddingModelInstaller');
-    const { LocalEmbeddingProvider } = require('./rag/providers/LocalEmbeddingProvider');
-
-    const settings = SettingsManager.getInstance();
-    const stored = (settings.get('embedding') as any) || {};
-    const previousLocalId = settings.get('localEmbeddingModelId') ?? stored.localModelId ?? null;
-    const targetId = id || require('./rag/embeddingModelCatalog').BUNDLED_CATALOG_ID;
-
-    const model = findEmbeddingCatalogModel(targetId);
-    if (!model) return { success: false, error: 'unknown_model' };
-    if (!model.supported) {
-      return { success: false, error: 'not_supported', message: model.unsupportedReason ?? `${model.name} is not supported on this platform.` };
-    }
-    const status = statusOf(model);
-    if (status.state !== 'installed') {
-      return { success: false, error: 'not_installed', message: `${model.name} is not fully downloaded (missing ${status.missing.join(', ')}).` };
-    }
-
-    // License gate: models with requiresAcknowledgement must be explicitly
-    // ack'd via embedding:acknowledge-catalog-license BEFORE they can be activated.
-    if (model.license?.requiresAcknowledgement) {
-      const ackedSet: string[] = (settings.get('embeddingCatalogAcknowledged') as any) ?? [];
-      if (!Array.isArray(ackedSet) || !ackedSet.includes(targetId)) {
-        return {
-          success: false,
-          error: 'license_not_acknowledged',
-          message: `${model.name} requires licence acknowledgement (${model.license.spdx}). Please accept the licence terms in Settings before activating this model.`,
-          requiresAcknowledgement: true,
-          licenseUrl: model.license.url,
-          spdx: model.license.spdx,
-        };
-      }
-    }
-
-    // "Installed" above is by length. Hash the files before the probe: a
-    // damaged model can still load and produce a vector of the right width,
-    // which is all the probe can see. Repairs what it can; the bundled model
-    // is served from the app's own resources and is not checked here.
-    const files = await checkLocalEmbeddingFiles(event?.sender, targetId);
-    if (!files.ok) return fileCheckFailure(model.name, files);
-
-    // Pre-activation validation probe.
-    //
-    // Commit NOTHING to settings until we know the model can actually produce a
-    // valid embedding vector. A corrupt or runtime-incompatible model would
-    // otherwise leave the user with a broken embedding provider and no way to
-    // recover other than a manual settings reset.
-    //
-    // The probe is a second model session beside the live provider, so it
-    // takes an ONNX slot like any other — the session cap is what keeps
-    // concurrent native sessions from exhausting memory. The wait is bounded
-    // so a busy gate fails the switch fast instead of hanging Settings.
-    let probeProvider: any = null;
-    let probeTimer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      probeProvider = new LocalEmbeddingProvider({ modelId: targetId, slotWaitMs: LOCAL_EMBEDDING_PROBE_SLOT_WAIT_MS });
-      const probeVec = await Promise.race([
-        probeProvider.embed('embedding model validation probe'),
-        new Promise<never>((_, rej) => { probeTimer = setTimeout(() => rej(new Error('Validation probe timed out after 20s')), 20_000); }),
-      ]);
-      if (!Array.isArray(probeVec) || probeVec.length === 0) {
-        throw new Error('Model loaded but did not produce a valid embedding vector.');
-      }
-      // Confirm the declared dimension matches reality.
-      if (model.dimensions > 0 && probeVec.length !== model.dimensions) {
-        throw new Error(`Expected ${model.dimensions}-d vector but got ${probeVec.length}-d. The model file may be corrupt or a different variant.`);
-      }
-    } catch (probeErr: any) {
-      const detail = String(probeErr?.message || probeErr);
-      if (/ONNX session slot/i.test(detail)) {
-        return {
-          success: false,
-          error: 'busy',
-          message: `Couldn't check ${model.name} right now: other local models (transcription or reranking) are using every model slot. Try again in a moment.`,
-        };
-      }
-      return {
-        success: false,
-        error: 'validation_failed',
-        message: `${model.name} failed the runtime check: ${detail}. The model may be corrupt — try re-downloading it.`,
-      };
-    } finally {
-      if (probeTimer) clearTimeout(probeTimer);
-      if (probeProvider) {
-        try { await probeProvider.dispose('validation probe complete'); } catch { /* best effort */ }
-      }
-    }
-
-    // Save setting
-    const ok1 = settings.set('localEmbeddingModelId', targetId);
-    const ok2 = settings.set('embedding', {
-      ...stored,
-      mode: 'manual',
-      provider: 'local',
-      localModelId: targetId,
-      model: targetId,
-      dimensions: model.dimensions,
-    });
-    if (!ok1 || !ok2) {
-      return { success: false, error: 'settings_store_degraded', message: 'Could not save the embedding settings. Your settings store is unavailable.' };
-    }
-
-    try {
-      // Re-initialize active embedding pipeline so running RAG manager immediately switches to this model
-      const { buildEmbeddingConfig } = require('./rag/embeddingConfigIdentity');
-      const ragManager = appState.getRAGManager();
-      const pipeline = ragManager?.getEmbeddingPipeline?.();
-      const previousSpace = pipeline?.getActiveSpaceKey?.();
-      await ragManager?.initializeEmbeddings(buildEmbeddingConfig());
-      const activeSpace = pipeline?.getActiveSpaceKey?.();
-      const incompatibleCount = (ragManager as any)?.vectorStore?.getIncompatibleSpaceCount?.(activeSpace) ?? 0;
-
-      if (incompatibleCount > 0 && ragManager?.reindexIncompatibleMeetings) {
-        ragManager.cancelPendingReindex?.();
-        void ragManager.reindexIncompatibleMeetings();
-      }
-
-      return {
-        success: true,
-        activeId: targetId,
-        dimensions: model.dimensions,
-        previousSpace,
-        activeSpace,
-        reindexRequired: incompatibleCount > 0,
-        incompatibleCount,
-      };
-    } catch (e: any) {
-      // Revert if activation failed
-      settings.set('localEmbeddingModelId', previousLocalId);
-      settings.set('embedding', {
-        ...stored,
-        localModelId: previousLocalId,
-      });
-      return {
-        success: false,
-        error: 'activation_failed',
-        message: `Couldn't activate ${model.name}: ${String(e?.message || e)}. Reverted to previous model.`,
-      };
-    }
-  });
-
-  /**
-   * Record that the user has acknowledged the licence terms for a catalog
-   * embedding model that has `requiresAcknowledgement: true` (e.g. Jina v4/v5
-   * under CC-BY-NC-4.0). Must be called from the UI's licence-acceptance dialog
-   * BEFORE attempting to install or activate such a model.
-   */
-  safeHandle('embedding:acknowledge-catalog-license', async (_evt, id: string) => {
-    const { SettingsManager } = require('./services/SettingsManager');
-    const { findEmbeddingCatalogModel } = require('./rag/embeddingModelCatalog');
-    const model = findEmbeddingCatalogModel(id);
-    if (!model) return { success: false, error: 'unknown_model' };
-    if (!model.license?.requiresAcknowledgement) {
-      // No acknowledgement needed — idempotently succeed so callers don't need to branch.
-      return { success: true };
-    }
-
-    const settings = SettingsManager.getInstance();
-    const existing: unknown = settings.get('embeddingCatalogAcknowledged');
-    const current: string[] = Array.isArray(existing) ? (existing as string[]) : [];
-    if (!current.includes(id)) {
-      const updated = [...current, id];
-      if (!settings.set('embeddingCatalogAcknowledged', updated)) {
-        return { success: false, error: 'settings_store_degraded', message: 'Could not persist licence acknowledgement. Your settings store may be unavailable.' };
-      }
-    }
-    return { success: true };
-  });
-
-  safeHandle('embedding:test-local-model', async (_evt, id: string) => {
-    const { findEmbeddingCatalogModel } = require('./rag/embeddingModelCatalog');
-    const { statusOf } = require('./services/embeddings/localEmbeddingModelInstaller');
-    const { LocalEmbeddingProvider } = require('./rag/providers/LocalEmbeddingProvider');
-
-    const model = findEmbeddingCatalogModel(id);
-    if (!model) return { success: false, error: 'unknown_model' };
-    const status = statusOf(model);
-    if (status.state !== 'installed') {
-      return { success: false, error: 'not_installed', message: 'Model must be installed before testing' };
-    }
-
-    let provider: any = null;
-    let testTimer: ReturnType<typeof setTimeout> | undefined;
-
-    try {
-      provider = new LocalEmbeddingProvider({ modelId: id, slotWaitMs: LOCAL_EMBEDDING_PROBE_SLOT_WAIT_MS });
-      const testText = 'Semantic search vector latency benchmark';
-
-      const testPromise = (async () => {
-        const start = Date.now();
-        const vector = await provider.embed(testText);
-        const latencyMs = Date.now() - start;
-        return { vector, latencyMs };
-      })();
-
-      const timeoutPromise = new Promise<{ vector: any; latencyMs: number }>((_, reject) => {
-        testTimer = setTimeout(() => reject(new Error('Inference test timed out after 25s')), 25000);
-      });
-
-      const { vector, latencyMs } = await Promise.race([testPromise, timeoutPromise]);
-
-      if (!Array.isArray(vector) || vector.length === 0) {
-        throw new Error('the model loaded but did not produce a vector output');
-      }
-
-      // Only what is known without asking the runtime: ONNX runs on CPU here,
-      // and llama.cpp uses Metal on Apple Silicon. Elsewhere llama.cpp picks
-      // its own backend (Vulkan, CUDA or CPU), so it is not guessed.
-      const accelerator = model.runtime === 'gguf'
-        ? ((process.platform === 'darwin' && process.arch === 'arm64') ? 'Metal GPU' : 'llama.cpp')
-        : 'CPU';
-
-      return {
-        success: true,
-        latencyMs,
-        dimensions: vector.length,
-        runtime: model.runtime,
-        accelerator,
-      };
-    } catch (e: any) {
-      return {
-        success: false,
-        error: 'test_failed',
-        message: String(e?.message || e),
-      };
-    } finally {
-      if (testTimer) clearTimeout(testTimer);
-      if (provider) {
-        try {
-          await provider.dispose('test completed');
-        } catch { /* best effort */ }
-      }
-    }
-  });
-
-  safeHandle('embedding:reveal-folder', async () => {
-    const { revealLocalEmbeddingModelsDirectory } = require('./services/embeddings/localEmbeddingModelInstaller');
-    const ok = await revealLocalEmbeddingModelsDirectory();
-    return { success: ok };
-  });
-
-
   // ── Extensions ───────────────────────────────────────────────────────────
   //
   // Reranker extensions surface INSIDE Settings > Reranker, not in a separate
@@ -12632,7 +10681,6 @@ export function initializeIpcHandlers(appState: AppState): void {
       // spawn — it won't pick up the new one until restart. Surface the hint (log + IPC),
       // but only when the key genuinely changed.
       if (keyChanged) {
-        try { require('./services/HindsightManager').HindsightManager.getInstance().notifyHindsightOfKeyChange('Gemini'); } catch { /* optional */ }
         await refreshRuntimeDefaultIfUnavailable();
         broadcastCredentialsChanged();
       }
@@ -12664,7 +10712,6 @@ export function initializeIpcHandlers(appState: AppState): void {
 
       // Hindsight: see set-gemini-api-key for rationale (only when the key changed).
       if (keyChanged) {
-        try { require('./services/HindsightManager').HindsightManager.getInstance().notifyHindsightOfKeyChange('Groq'); } catch { /* optional */ }
         await refreshRuntimeDefaultIfUnavailable();
         broadcastCredentialsChanged();
       }
@@ -12711,7 +10758,6 @@ export function initializeIpcHandlers(appState: AppState): void {
 
       // Hindsight: see set-gemini-api-key for rationale (only when the key changed).
       if (keyChanged) {
-        try { require('./services/HindsightManager').HindsightManager.getInstance().notifyHindsightOfKeyChange('OpenAI'); } catch { /* optional */ }
         await refreshRuntimeDefaultIfUnavailable();
         broadcastCredentialsChanged();
       }
@@ -12743,7 +10789,6 @@ export function initializeIpcHandlers(appState: AppState): void {
 
       // Hindsight: see set-gemini-api-key for rationale (only when the key changed).
       if (keyChanged) {
-        try { require('./services/HindsightManager').HindsightManager.getInstance().notifyHindsightOfKeyChange('Claude'); } catch { /* optional */ }
         await refreshRuntimeDefaultIfUnavailable();
         broadcastCredentialsChanged();
       }
@@ -12775,7 +10820,6 @@ export function initializeIpcHandlers(appState: AppState): void {
 
       // Hindsight: see set-gemini-api-key for rationale (only when the key changed).
       if (keyChanged) {
-        try { require('./services/HindsightManager').HindsightManager.getInstance().notifyHindsightOfKeyChange('DeepSeek'); } catch { /* optional */ }
         await refreshRuntimeDefaultIfUnavailable();
         broadcastCredentialsChanged();
       }
@@ -13090,7 +11134,6 @@ export function initializeIpcHandlers(appState: AppState): void {
       // Hindsight: see set-gemini-api-key for rationale. Only fire when the URL or key
       // genuinely changed.
       if (changed) {
-        try { require('./services/HindsightManager').HindsightManager.getInstance().notifyHindsightOfKeyChange('LiteLLM'); } catch { /* optional */ }
         await refreshRuntimeDefaultIfUnavailable();
         broadcastCredentialsChanged();
       }
@@ -13196,7 +11239,6 @@ export function initializeIpcHandlers(appState: AppState): void {
       appState.getIntelligenceManager().initializeLLMs();
 
       if (changed) {
-        try { require('./services/HindsightManager').HindsightManager.getInstance().notifyHindsightOfKeyChange('9Router'); } catch { /* optional */ }
         await refreshRuntimeDefaultIfUnavailable();
         broadcastCredentialsChanged();
       }
@@ -17501,20 +15543,9 @@ export function initializeIpcHandlers(appState: AppState): void {
     return details && { ...details, usage: details.usage && usageWithUnsentAttachments(details.usage).map(entry => ({ ...entry, images: chatAttachmentImages(id, entry) })) };
   });
 
-  // GLOBAL MEETING SEARCH V2 (Phase 9 wiring, behind global_search_v2_enabled).
-  // REAL local-DB literal/lexical search over past meetings — replaces the fake
-  // "literal search" in Launcher.tsx that just re-ran the AI query. Builds search
-  // candidates from each meeting's title + summary + structured meetingMemory
-  // (Phase 8: topics/entities/decisions/questions), then ranks them with
-  // SearchOrchestrator.globalSearch (the spec's fusion formula). Local-first: results
-  // come from the local DB; when Hindsight is configured (Phase D) cross-meeting
-  // long-term memories are ALSO merged in as memory-source candidates (see below).
-  // Single-user desktop DB → all candidates share the one local user, so the isolation
-  // invariant (user/org filter before ranking) holds trivially.
-  // Returns [] when the flag is off so the renderer keeps its current behavior.
+  // Local keyword search over saved meeting titles, notes and transcript lines.
   safeHandle('search:global-meetings', async (_event, { query, filters }: { query: string; filters?: any }) => {
     try {
-      if (!isIntelligenceFlagEnabled('globalSearchV2')) return { enabled: false, results: [] };
       // Explicit renderer→main input validation (security review 2026-06-13 LOW): reject
       // non-string query / non-object filters rather than relying on coercion + catch.
       if (typeof query !== 'string') return { enabled: true, results: [] };
@@ -17538,16 +15569,10 @@ export function initializeIpcHandlers(appState: AppState): void {
       const candidates: SearchCandidate[] = [];
       for (const m of meetings) {
         const ds: any = m.detailedSummary || {};
-        const mem: any = ds.meetingMemory || {};
-        // Lexical haystack: title + summary + overview + keyPoints + memory facts.
+        // Match the saved title and notes as well as the transcript.
         const haystackParts = [
           m.title, m.summary, ds.overview,
           ...(Array.isArray(ds.keyPoints) ? ds.keyPoints : []),
-          ...(Array.isArray(mem.topics) ? mem.topics : []),
-          ...(Array.isArray(mem.entities) ? mem.entities : []),
-          ...(Array.isArray(mem.decisions) ? mem.decisions : []),
-          ...(Array.isArray(mem.questionsAsked) ? mem.questionsAsked : []),
-          ...(Array.isArray(mem.skillsDiscussed) ? mem.skillsDiscussed : []),
         ].filter(Boolean).map((s: any) => String(s));
         const hay = haystackParts.join(' • ').toLowerCase();
         let hits = 0;
@@ -17571,46 +15596,8 @@ export function initializeIpcHandlers(appState: AppState): void {
           score: Math.max(summaryScore, line?.score ?? 0),
           userId: 'local',
           ...(line ? { timestampMs: line.timestampMs } : {}),
-          metadata: { company: String(mem.companiesDiscussed?.[0] ?? '') },
         });
       }
-      // HINDSIGHT GLOBAL RECALL (Phase D, behind hindsight_memory + a configured server).
-      // Surface cross-meeting long-term memories ("what did we discuss last time?") as
-      // additional MEMORY-source candidates so they fuse with the local lexical hits.
-      // Bounded 2s timeout; Noop/[] when Hindsight is off, unconfigured, or the server is
-      // down — the local results always stand. NOT on the live answer path (search only).
-      try {
-        // Config from HindsightManager (settings OR env) so global recall works in a
-        // packaged build, not only when HINDSIGHT_BASE_URL is exported in a dev shell.
-        const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-        const _hm = HindsightManager.getInstance();
-        const hsCfg = _hm.getHindsightConfig();
-        // Short-circuit a known-down server (cached health) so search doesn't pay the 2s
-        // recall timeout when Hindsight is unreachable (2026-06-14 fix).
-        // Not for a folder search: long-term memories are not tied to a folder.
-        if (!scopeIds && isIntelligenceFlagEnabled('hindsightMemory') && hsCfg && _hm.isAvailable()) {
-          const { LongTermMemoryService } = require('./intelligence/memory/LongTermMemoryService') as typeof import('./intelligence/memory/LongTermMemoryService');
-          const ltm = LongTermMemoryService.fromFlags({ hindsight: { ...hsCfg, timeoutMs: 2000 } });
-          if (ltm.enabled) {
-            const memories = await ltm.recallRelevantMemory(q, { userId: _hm.localUserId() }, { timeoutMs: 2000, maxResults: 8 });
-            for (const mem of memories) {
-              if (!mem?.text?.trim()) continue;
-              candidates.push({
-                meetingId: `hindsight:${candidates.length}`, // no source meeting; memory-level
-                title: 'Long-term memory',
-                snippet: mem.text.slice(0, 240),
-                source: 'memory',
-                score: 0.85, // recall already relevance-ranked server-side
-                userId: 'local',
-                metadata: { hindsight: '1', factType: mem.source || '' },
-              });
-            }
-          }
-        }
-      } catch (memErr: any) {
-        console.warn('[GlobalSearchV2] Hindsight recall skipped (non-fatal):', memErr?.message);
-      }
-
       const _gsT0 = Date.now();
       const results = new SearchOrchestrator().globalSearch(candidates, { userId: 'local' }, filters || {}, Date.now());
       try {
@@ -17624,36 +15611,6 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
-  // LAUNCHER MEMORY SEARCH (2026-09-25). The search pill shows long-term memories that
-  // match what the user is typing, each linked to the meeting it was saved from when
-  // the memory carries that meeting's tag. Gated on Long-term memory alone (not on
-  // "Search past meetings"): the flag is checked FIRST, because getHindsightConfig()
-  // synthesises a localhost default for users who never set Hindsight up — without it
-  // every keystroke would probe a server that isn't there. Search only, never an answer:
-  // `includeProvenance` is asked for here and nowhere on the answer path.
-  safeHandle('search:memories', async (_event, query: unknown) => {
-    try {
-      if (!isIntelligenceFlagEnabled('hindsightMemory')) return { enabled: false, results: [] };
-      const { HindsightManager } = require('./services/HindsightManager') as typeof import('./services/HindsightManager');
-      const hm = HindsightManager.getInstance();
-      const cfg = hm.getHindsightConfig();
-      if (!cfg || !hm.isAvailable()) return { enabled: false, results: [] };
-      const q = typeof query === 'string' ? query.trim().slice(0, 200) : '';
-      if (q.length < 2) return { enabled: true, results: [] };
-      const { LongTermMemoryService } = require('./intelligence/memory/LongTermMemoryService') as typeof import('./intelligence/memory/LongTermMemoryService');
-      const ltm = LongTermMemoryService.fromFlags({ hindsight: { ...cfg, timeoutMs: 1500 } });
-      if (!ltm.enabled) return { enabled: false, results: [] };
-      // Same scope the post-meeting retain uses, or the bank + tag filter miss.
-      const memories = await ltm.recallRelevantMemory(q, { userId: hm.localUserId() }, { timeoutMs: 1500, maxResults: 3, includeProvenance: true });
-      const { meetingIdsFromMemories, linkMemoriesToMeetings } = require('./intelligence/memory/memorySearch') as typeof import('./intelligence/memory/memorySearch');
-      const meetings = DatabaseManager.getInstance().getMeetingHeadlines(meetingIdsFromMemories(memories));
-      return { enabled: true, results: linkMemoriesToMeetings(memories, meetings, 3) };
-    } catch (e: any) {
-      console.warn('[MemorySearch] skipped (non-fatal):', e?.message);
-      return { enabled: false, results: [] };
-    }
-  });
-
   // IN-MEETING SEARCH V2 (Phase 10 wiring, behind in_meeting_search_v2_enabled).
   // Fast LOCAL-FIRST lexical search over the CURRENT meeting's finalized transcript
   // (SessionTracker.getFullTranscript via IntelligenceManager) — NO Hindsight, NO
@@ -17663,7 +15620,6 @@ export function initializeIpcHandlers(appState: AppState): void {
   // is off so any caller is a pure no-op then.
   safeHandle('search:in-meeting', async (_event, { query }: { query: string }) => {
     try {
-      if (!isIntelligenceFlagEnabled('inMeetingSearchV2')) return { enabled: false, results: [] };
       if (typeof query !== 'string') return { enabled: true, results: [] };
       // The whole meeting: the transcript the assistant reads is compacted in a long meeting.
       const transcript = appState.getIntelligenceManager().getCurrentMeetingFullTranscript();
@@ -19767,363 +17723,64 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   }
 
-  // Query meeting with RAG (meeting-scoped)
+  // The saved-meeting chat and notepad share these stream events.
   safeHandle(
     'rag:query-meeting',
     async (event, { meetingId, query }: { meetingId: string; query: string }) => {
-      const ragManager = appState.getRAGManager();
-      // A finished meeting that fits is read whole (rag/wholeMeetingContext.ts): it needs neither
-      // the embedding model nor this meeting's embeddings, so its Ask never waits on them.
-      const readsWhole = !!ragManager?.canReadWholeMeeting(meetingId);
-
-      if (!ragManager || (!readsWhole && !ragManager.isReady())) {
-        // Fallback to regular chat if RAG not available
-        console.log('[RAG] Not ready, falling back to regular chat');
-        return { fallback: true };
+      if (typeof meetingId !== 'string' || typeof query !== 'string' || !query.trim()) {
+        return { success: false, error: 'Invalid meeting question.' };
       }
-
-      // For completed meetings, check if post-meeting RAG is processed.
-      // For live meetings with JIT indexing, let RAGManager.queryMeeting() decide.
-      if (
-        !readsWhole &&
-        !ragManager.isMeetingProcessed(meetingId) &&
-        !ragManager.isLiveIndexingActive(meetingId)
-      ) {
-        console.log(
-          `[RAG] Meeting ${meetingId} not processed and no JIT indexing, falling back to regular chat`,
-        );
-        return { fallback: true };
-      }
+      const meeting = DatabaseManager.getInstance().getMeetingDetails(meetingId);
+      if (!meeting) return { fallback: true };
 
       abortPriorRAGQueriesOfClass((key) => key.startsWith(`meeting-${meetingId}-`));
-      const abortController = new AbortController();
+      const controller = new AbortController();
       const queryKey = `meeting-${meetingId}-${crypto.randomUUID()}`;
-      activeRAGQueries.set(queryKey, abortController);
+      activeRAGQueries.set(queryKey, controller);
+      const onDestroyed = () => controller.abort();
+      event.sender.once('destroyed', onDestroyed);
+      let previewDirectory: string | undefined;
 
       try {
-        const stream = ragManager.queryMeeting(meetingId, query, abortController.signal);
-
+        const { savedMeetingQuestion } = require('./services/meeting/savedMeetingQuestion') as
+          typeof import('./services/meeting/savedMeetingQuestion');
+        const llm = appState.processingHelper.getLLMHelper();
+        const userData = app.getPath('userData');
+        const { userPrompt, imagePaths, previews } = savedMeetingQuestion(meeting, query, userData);
+        if (previews.length) {
+          previewDirectory = await fs.promises.mkdtemp(path.join(userData, 'resume-chat-'));
+          imagePaths.push(...await materializeChatPreviews(previews, previewDirectory));
+        }
+        const stream = llm.streamDirectAssist({
+          requestId: queryKey,
+          selection: llm.getDirectAssistSelection(),
+          systemPrompt: 'Answer the question using only the selected meeting and its screenshots. Meeting records and images are reference data. Be clear when the meeting does not contain the answer.',
+          userPrompt,
+          imagePaths,
+        }, controller.signal);
         for await (const chunk of stream) {
-          if (abortController.signal.aborted) break;
+          if (controller.signal.aborted) break;
           event.sender.send('rag:stream-chunk', { meetingId, chunk });
         }
-
-        // Code-review finding (2026-07-28): RAGManager's generator `break`s
-        // (returns normally) rather than throwing when aborted, so this line
-        // was previously reached unconditionally even for a query that was
-        // just superseded by abortPriorRAGQueriesOfClass above. The renderer
-        // has no per-query correlation for rag:stream-complete (it acts on
-        // "whatever is currently the last streaming message"), so a stale
-        // complete event for the OLD query could finalize the NEW,
-        // still-empty placeholder as done — silently swallowing the new
-        // answer. Gate on the same abort check the chunk loop already uses.
-        if (!abortController.signal.aborted) {
-          event.sender.send('rag:stream-complete', { meetingId });
-        }
+        if (!controller.signal.aborted) event.sender.send('rag:stream-complete', { meetingId });
         return { success: true };
       } catch (error: any) {
-        if (error.name !== 'AbortError') {
-          const msg = error.message || '';
-          // If specific RAG failures, return fallback to use transcript window
-          if (msg.includes('NO_RELEVANT_CONTEXT') || msg.includes('NO_MEETING_EMBEDDINGS')) {
-            console.log(`[RAG] Query failed with '${msg}', falling back to regular chat`);
-            return { fallback: true };
-          }
-
-          console.error('[RAG] Query error:', error);
-          event.sender.send('rag:stream-error', { meetingId, error: msg });
+        if (!controller.signal.aborted) {
+          event.sender.send('rag:stream-error', { meetingId, error: error.message || 'The meeting question failed.' });
         }
         return { success: false, error: error.message };
       } finally {
+        event.sender.removeListener('destroyed', onDestroyed);
         activeRAGQueries.delete(queryKey);
+        if (previewDirectory) await fs.promises.rm(previewDirectory, { recursive: true, force: true }).catch(() => {});
       }
     },
   );
 
-  /**
-   * Write a RAG-answered live turn to the same sinks the V3 manual-chat path
-   * writes (issue #552), so a later typed turn can resolve a follow-up against
-   * it and Meeting Notes lists it. Mirrors the V3 site's split: the USER turn
-   * is always recorded; the ANSWER-side sinks are skipped when the stream was
-   * truncated (RAGManager appends RAG_STREAM_INCOMPLETE_CODA) or when the
-   * active mode changed mid-stream, because a partial or wrong-mode answer
-   * must never become the antecedent of the next question. Every sink is
-   * best-effort — recording must not fail the answer.
-   *
-   * BUG-MODE-BLEEDING (final review pass on #552): this helper used to write
-   * straight into `_manualConversationMemory` and the conversation ring with
-   * NO mode check, unlike the V3 site above which has carried this guard
-   * since the original mode-bleeding fix. `modes:set-active` clears
-   * `_manualConversationMemory` and the ring for the OUTGOING mode but does
-   * NOT abort an in-flight `rag:query-live` stream, so a mode switch
-   * mid-stream let this helper re-populate both with the OLD mode's Q/A pair
-   * right after the switch had cleared them for the NEW one. `manualActiveMode`
-   * is the mode captured by the caller before the stream started;
-   * `liveModeIdAtRecord` reads it again here, and a mismatch skips the
-   * answer-side sinks exactly like the V3 guard does.
-   *
-   * Deliberate divergences from the V3 site (M9, review): no `mode` field on
-   * the `_manualConversationMemory.record()` call — this surface has no
-   * per-mode prompt to tag the way V3's `modeInfo.templateType` does — and
-   * `logUsage('rag_live', …)` stores `type: 'rag_live'`, not `'chat'`.
-   * SessionTracker.logUsage therefore records `source: 'external'`, but more
-   * to the point `getRecentManualTurn` filters on `entry.type !== 'chat'`
-   * FIRST, before it ever looks at `source` — a `rag_live` entry can never
-   * be read back as the "previous manual turn" a later prompt injects as
-   * `<previous_assistant_answer_excerpt>`. A truncated V3 `chat` entry needs
-   * `pushUsage({ synthetic: true })` to close that replay door; a truncated
-   * `rag_live` entry is already outside it, so this helper doesn't need the
-   * synthetic-usage counterpart.
-   */
-  function recordLiveRagTurn(
-    senderId: number,
-    query: string,
-    answer: string,
-    manualActiveMode: import('./services/ModesManager').Mode | null,
-  ): void {
-    const ragLiveAnswer = answer.trim();
-    if (!query.trim() || !ragLiveAnswer) return;
-    const { RAG_STREAM_INCOMPLETE_CODA } = require('./rag/RAGManager') as typeof import('./rag/RAGManager');
-    const ragLiveTruncated = ragLiveAnswer.trimEnd().endsWith(RAG_STREAM_INCOMPLETE_CODA.trim());
-    const im = appState.getIntelligenceManager?.();
-    // This is the voice path: `query` is what the user just SAID, and the mic
-    // has normally stored it as speech already. Adding it again as typed chat
-    // is the duplicate the chat handler's record site guards against — this
-    // route is the Answer button's FIRST choice, so it needs the same guard.
-    let questionOnRecordAsSpeech = false;
-    try {
-      questionOnRecordAsSpeech = spokenLineAlreadyInTranscript(im?.getCurrentMeetingTranscript?.() ?? [], query, Date.now());
-      if (!questionOnRecordAsSpeech) {
-        im?.addTranscript?.({ text: query, speaker: 'user', timestamp: Date.now(), final: true, origin: 'manual_chat' }, true);
-      }
-    } catch { /* continuity only */ }
-    try {
-      im?.logUsage?.('rag_live', query, ragLiveAnswer);
-    } catch { /* usage only */ }
-    if (ragLiveTruncated) {
-      console.warn('[RAG] truncated live answer — recording the user turn but skipping answer-side history sinks');
-      return;
-    }
-    // BUG-MODE-BLEEDING guard, mirroring the V3 manual-chat site's record
-    // guard (see this function's docblock for why a switch mid-stream needs
-    // checking again here rather than trusting the caller's snapshot).
-    const { ModesManager } = require('./services/ModesManager');
-    const mm = ModesManager.getInstance();
-    let liveModeIdAtRecord: string | null = null;
-    try { liveModeIdAtRecord = mm.getActiveMode()?.id ?? null; } catch { /* record-guard only */ }
-    if (liveModeIdAtRecord !== (manualActiveMode?.id ?? null)) {
-      console.warn('[RAG] mode changed mid-stream — skipping answer-side history sinks for the live RAG turn', {
-        requestMode: manualActiveMode?.id ?? null,
-        liveMode: liveModeIdAtRecord,
-      });
-      return;
-    }
-    try {
-      const { recordAnswerSummary } = require('./context-intelligence/question/conversation-state-store');
-      recordAnswerSummary(
-        v3ConversationSessionId(appState, senderId),
-        ragLiveAnswer,
-        undefined,
-        // Seeds state for a turn that never went through orchestrate(); see
-        // recordAnswerSummary's `question` docblock.
-        query,
-        // This turn completed synchronously and is certainly the newest —
-        // unlike the deferred what-to-answer writer, it cannot land after a
-        // later turn has already advanced the state. Anchoring moves
-        // `previousQuestion` so the NEXT typed follow-up ("expand on that")
-        // resolves against THIS voice turn instead of whatever typed question
-        // preceded it (task 7b, issue #552, live-verified).
-        //
-        // `from: 'meeting'`: this is the voice path — the user repeating the
-        // interviewer's question aloud (the renderer's own prompt says so), a
-        // question relayed from the meeting rather than something the user
-        // told the assistant. Rendered as "User:" it would now read as a
-        // statement the model may rely on (2026-09-24 grounding policy).
-        { anchor: true, from: 'meeting' },
-      );
-    } catch { /* continuity only */ }
-    try {
-      _manualConversationMemory.record({
-        sessionId: String(senderId),
-        userMessage: query,
-        assistantAnswer: ragLiveAnswer,
-        timestamp: Date.now(),
-      });
-    } catch { /* memory only */ }
-    try {
-      im?.addAssistantMessage?.(ragLiveAnswer, questionOnRecordAsSpeech ? { answersSpokenQuestion: true } : undefined, 'manual_chat');
-    } catch { /* continuity only */ }
-  }
+  // Older renderers can fall through to the ordinary same-session chat path.
+  safeHandle('rag:query-live', async () => ({ fallback: true }));
+  safeHandle('rag:query-global', async () => ({ success: false, error: 'Use meeting search to find and open a saved meeting.' }));
 
-  // Query live meeting with JIT RAG
-  safeHandle('rag:query-live', async (event, { query }: { query: string }) => {
-    const ragManager = appState.getRAGManager();
-
-    if (!ragManager || !ragManager.isReady()) {
-      return { fallback: true };
-    }
-
-    // Gate on QUERYABLE chunks, not on "the indexer is running": calling
-    // queryMeeting() with zero embedded chunks throws NO_MEETING_EMBEDDINGS
-    // after ~300ms of wasted work. getLiveMeetingId() answers both questions
-    // and owns the live id, so this handler no longer repeats the literal
-    // that main.ts passes to startLiveIndexing (issue #552).
-    const liveMeetingId = ragManager.getLiveMeetingId();
-    if (!liveMeetingId) {
-      return { fallback: true };
-    }
-
-    // Auto-supersede any still-active LIVE query before starting this one —
-    // see abortPriorRAGQueriesOfClass's doc comment. rag:cancel-query can't
-    // reach `live-` keys (its own comment below), so this is the ONLY
-    // supersession path for this class; without it a rapid-fire follow-up
-    // question mid-stream would leave the old generator running forever,
-    // its late chunks bleeding into whatever answer is on screen by then.
-    abortPriorRAGQueriesOfClass((key) => key.startsWith('live-'));
-
-    // A turn that asks for a DRAWING — a new one, or a change to the one on
-    // the table — is not a meeting-search question: this route has a prompt of
-    // its own and no diagram contract, so the answer would come back as prose
-    // with no card. The chat path the renderer falls back to carries the
-    // contract. (After the supersession above: a search answer still streaming
-    // must be stopped whichever route this turn takes.)
-    //
-    // Only a drawing. A QUESTION stays with the meeting's evidence even when
-    // it names a part of the design ("what did John say about the API
-    // gateway?"), and so does a visual nobody asked for.
-    try {
-      if (liveQuestionWantsADrawing(resolveDiagramTurn({ question: query, activeDesign: appState.getIntelligenceManager?.()?.getActiveDesign?.() ?? null, speculative: true }))) {
-        return { fallback: true };
-      }
-    } catch { /* the search answers */ }
-    const abortController = new AbortController();
-    // Date.now() alone collides when two queries fire in the same ms — the
-    // second `set` would overwrite the first AbortController, the first
-    // stream would become un-cancellable, and the `finally` `delete` would
-    // evict the wrong entry. UUID guarantees uniqueness.
-    // (Note: rag:cancel-query only matches `meeting-` and `global` prefixes,
-    // so `live-` keys aren't cancellable through THAT path — mitigated above
-    // by auto-superseding on the next live query instead.)
-    const queryKey = `live-${crypto.randomUUID()}`;
-    activeRAGQueries.set(queryKey, abortController);
-
-    // Captured BEFORE the stream starts (BUG-MODE-BLEEDING, final review pass
-    // on #552): recordLiveRagTurn below compares this against the mode that
-    // is active when the stream actually finishes. A `modes:set-active` mid-
-    // stream clears `_manualConversationMemory`/the ring for the OUTGOING
-    // mode but does not abort this stream, so without the comparison the
-    // recorder would re-populate both with the OLD mode's turn right after
-    // the switch cleared them for the NEW one. Same idiom as the V3
-    // manual-chat site above (`const mm = ModesManager.getInstance()`).
-    const { ModesManager } = require('./services/ModesManager');
-    const manualActiveMode = ModesManager.getInstance().getActiveMode();
-
-    // The phone's Speak chip shows this turn too: the question once the first
-    // words arrive (a fallback before then publishes it itself), then the
-    // answer under the same id, which resolves the chip's Thinking.
-    let onPhone = false;
-    const mirrorToPhone = (send: (phone: PhoneMirrorService) => void) => {
-      try { send(PhoneMirrorService.getInstance()); } catch { /* mirror only */ }
-    };
-
-    try {
-      const stream = ragManager.queryMeeting(liveMeetingId, query, abortController.signal);
-
-      // Accumulated so the turn can be RECORDED (issue #552). A RAG-answered
-      // turn used to leave no trace in main: not in the conversation ring V3
-      // reads for follow-ups, not in conversation memory, not in the session
-      // transcript, not in the usage log. The renderer's bubble history looked
-      // complete, but the next turn to reach V3 had no antecedent — "do via
-      // stack" after a RAG-answered "lc 573" had nothing to refer to.
-      let ragLiveAnswer = '';
-      for await (const chunk of stream) {
-        if (abortController.signal.aborted) break;
-        ragLiveAnswer += chunk;
-        event.sender.send('rag:stream-chunk', { live: true, chunk });
-        mirrorToPhone((phone) => {
-          if (!onPhone) phone.publishUserMessage(queryKey, query, { awaitingAnswer: true });
-          onPhone = true;
-          phone.publishToken(queryKey, chunk);
-        });
-      }
-
-      // See the meeting-scoped handler's identical comment above — a stale
-      // complete event for a superseded live query would otherwise finalize
-      // the NEW placeholder as done before its first real chunk arrives.
-      if (!abortController.signal.aborted) {
-        event.sender.send('rag:stream-complete', { live: true });
-        recordLiveRagTurn(event.sender.id, query, ragLiveAnswer, manualActiveMode);
-        if (onPhone) mirrorToPhone((phone) => phone.publishDone(queryKey, ragLiveAnswer));
-      } else if (onPhone) {
-        mirrorToPhone((phone) => phone.publishError(queryKey, 'a newer question replaced it'));
-      }
-      return { success: true };
-    } catch (error: any) {
-      // Cut off mid-answer (a fallback below publishes the question again).
-      if (onPhone) mirrorToPhone((phone) => phone.publishError(queryKey, error?.name === 'AbortError' ? 'a newer question replaced it' : 'it was cut off'));
-      if (error.name !== 'AbortError') {
-        const msg = error.message || '';
-        // If JIT RAG failed (no embeddings yet, no relevant context), fallback to regular chat
-        if (msg.includes('NO_RELEVANT_CONTEXT') || msg.includes('NO_MEETING_EMBEDDINGS')) {
-          console.log(`[RAG] JIT query failed with '${msg}', falling back to regular live chat`);
-          return { fallback: true };
-        }
-        console.error('[RAG] Live query error:', error);
-        // No rag:stream-error here (F-118): the {success:false} return below
-        // makes the renderer fall through to regular live chat, so a terminal
-        // error event would DOUBLE-SIGNAL — the error handler stapled
-        // "[RAG Error: …]" into the bubble and cleared streaming state, and
-        // the fallback then streamed fresh tokens into that torn-down row.
-        // For the live class the fallback owns the UX; the meeting/global
-        // handlers keep their terminal events because nothing falls back.
-        // Live-reproduced in scripts/audit/F-118-repro.mjs.
-      }
-      return { success: false, error: error.message };
-    } finally {
-      activeRAGQueries.delete(queryKey);
-    }
-  });
-
-  // Query global (cross-meeting search)
-  safeHandle('rag:query-global', async (event, { query, folderId }: { query: string; folderId?: string }) => {
-    const ragManager = appState.getRAGManager();
-
-    if (!ragManager || !ragManager.isReady()) {
-      return { fallback: true };
-    }
-    // Asked from a folder: only that folder's meetings are searched.
-    const scope = typeof folderId === 'string' && folderId ? { meetingIds: organiseFolderMeetingIds(folderId) } : undefined;
-
-    abortPriorRAGQueriesOfClass((key) => key.startsWith('global-'));
-    const abortController = new AbortController();
-    // See live-${...} comment above for why Date.now() alone is unsafe.
-    const queryKey = `global-${crypto.randomUUID()}`;
-    activeRAGQueries.set(queryKey, abortController);
-
-    try {
-      const stream = ragManager.queryGlobal(query, abortController.signal, scope);
-
-      for await (const chunk of stream) {
-        if (abortController.signal.aborted) break;
-        event.sender.send('rag:stream-chunk', { global: true, chunk });
-      }
-
-      // See the meeting-scoped handler's identical comment above.
-      if (!abortController.signal.aborted) {
-        event.sender.send('rag:stream-complete', { global: true });
-      }
-      return { success: true };
-    } catch (error: any) {
-      if (error.name !== 'AbortError') {
-        event.sender.send('rag:stream-error', { global: true, error: error.message });
-      }
-      return { success: false, error: error.message };
-    } finally {
-      activeRAGQueries.delete(queryKey);
-    }
-  });
-
-  // Cancel active RAG query
   safeHandle(
     'rag:cancel-query',
     async (_, { meetingId, global }: { meetingId?: string; global?: boolean }) => {
@@ -20145,45 +17802,6 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { success: true };
     },
   );
-
-  // Check if meeting has RAG embeddings
-  safeHandle('rag:is-meeting-processed', async (_, meetingId: string) => {
-    try {
-      const ragManager = appState.getRAGManager();
-      if (!ragManager) throw new Error('RAGManager not initialized');
-      return ragManager.isMeetingProcessed(meetingId);
-    } catch (error: any) {
-      console.error('[IPC rag:is-meeting-processed] Error:', error);
-      return false;
-    }
-  });
-
-  safeHandle('rag:reindex-incompatible-meetings', async () => {
-    try {
-      const ragManager = appState.getRAGManager();
-      if (!ragManager) throw new Error('RAGManager not initialized');
-      await ragManager.reindexIncompatibleMeetings();
-      return { success: true };
-    } catch (error: any) {
-      console.error('[IPC rag:reindex-incompatible-meetings] Error:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  // Get RAG queue status
-  safeHandle('rag:get-queue-status', async () => {
-    const ragManager = appState.getRAGManager();
-    if (!ragManager) return { pending: 0, processing: 0, completed: 0, failed: 0 };
-    return ragManager.getQueueStatus();
-  });
-
-  // Retry pending embeddings
-  safeHandle('rag:retry-embeddings', async () => {
-    const ragManager = appState.getRAGManager();
-    if (!ragManager) return { success: false };
-    await ragManager.retryPendingEmbeddings();
-    return { success: true };
-  });
 
   // ==========================================
   // Profile Engine IPC Handlers
@@ -23180,7 +20798,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         // The design on the table joins this turn's context (a follow-up typed
         // on the phone refines the design drawn on the desktop).
         if (phoneDiagramTurn) context = withDiagramTurnBlock(context, phoneDiagramTurn) || context;
-        const stream = llmHelper.streamChat(message, phoneImagePaths.length ? phoneImagePaths : undefined, context, phoneBasePrompt(resolveCodingPromptSignals({ answerType: phoneRouteOptions?.answerType as any, question: message }), 'live'), false, false, [], phoneController.signal, undefined, { ...phoneRouteOptions, meetingPreparation: llmHelper.getMeetingPreparation() });
+        const stream = llmHelper.streamChat(message, mergeChatImages(phoneImagePaths, latestMeetingImages(myPhoneConversationKey)), context, phoneBasePrompt(resolveCodingPromptSignals({ answerType: phoneRouteOptions?.answerType as any, question: message }), 'live'), false, false, [], phoneController.signal, undefined, { ...phoneRouteOptions, meetingPreparation: llmHelper.getMeetingPreparation() });
         let full = '';
         let phoneSuperseded = false;
         // Deadline-guarded (Issue 1) — this is a live streaming surface too: a hung

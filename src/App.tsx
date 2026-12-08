@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react" // forcing refresh
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ToastProvider, ToastViewport } from "./components/ui/toast"
-import HindsightStatusBanner from "./components/HindsightStatusBanner"
 import SettingsPopup from "./components/SettingsPopup" // Keeping for legacy/specific window support if needed
 import Launcher, { type LauncherRequest } from "./components/Launcher"
 import ModelSelectorWindow from "./components/ModelSelectorWindow"
@@ -280,12 +279,6 @@ const App: React.FC = () => {
   // Triggers `false → true` 3s after `showStartup` flips false; tracked via
   // a single boolean so the IPC subscription + motion entrance don't fire
   // during the startup animation or while the main UI is still settling.
-  const [showHindsightBanner, setShowHindsightBanner] = useState(false);
-  useEffect(() => {
-    if (showStartup || showWelcome !== false) return; // never schedule while startup or the welcome is up
-    const t = setTimeout(() => setShowHindsightBanner(true), 3000);
-    return () => clearTimeout(t);
-  }, [showStartup, showWelcome]);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   /* Settings deep-link target, plus a sequence number that increments on EVERY
      request even when the tab is unchanged.
@@ -1368,7 +1361,6 @@ const App: React.FC = () => {
                   transition: 'background-color 75ms ease, border-color 75ms ease, box-shadow 75ms ease'
                 } as React.CSSProperties}
               >
-                <HindsightStatusBanner />
                 {/* fallback={null}: the overlay window is transparent, so
                     anything painted while the chunk loads would flash. */}
                 <React.Suspense fallback={null}>
@@ -1434,11 +1426,6 @@ const App: React.FC = () => {
           with #launcher-container, instead of leaving whichever one happens
           to be visible (update/quota banners, onboarding toasts, ad
           promos) painted opaque on top of the "transparent" preview. */}
-      {!isolateGlobalSurfaces && showHindsightBanner && (
-        <div data-opacity-preview-surface="">
-          <HindsightStatusBanner variant="floating-card" />
-        </div>
-      )}
       <AnimatePresence>
         {showStartup || showWelcome === null ? (
           <motion.div

@@ -47,7 +47,7 @@ export const SettingsGuide: React.FC = () => {
   }, [onPlans]);
 
   // Step 14 (own keys): tick each setting as it is saved.
-  const [setup, setSetup] = useState({ ai: false, stt: false, retrieval: false });
+  const [setup, setSetup] = useState({ ai: false, stt: false });
   useEffect(() => {
     if (!onKeys) return;
     let alive = true;
@@ -56,14 +56,12 @@ export const SettingsGuide: React.FC = () => {
       void Promise.all([
         api?.getStoredCredentials?.().catch(() => undefined),
         api?.getSttProvider?.().catch(() => 'none'),
-        api?.getEmbeddingStatus?.().catch(() => undefined),
-      ]).then(([creds, stt, retrieval]) => {
+      ]).then(([creds, stt]) => {
         if (!alive) return;
         setSetup({
           ai: !!creds?.hasOwnAiKey,
           // 'natively' is the Natively key's own speech-to-text, not one of theirs.
           stt: !!stt && stt !== 'none' && stt !== 'natively',
-          retrieval: !!retrieval?.active?.configured,
         });
       });
     };
@@ -140,12 +138,11 @@ export const SettingsGuide: React.FC = () => {
 
   if (onKeys) {
     const rows: GuideListRow[] = [];
-    const firstTodo = !setup.ai ? 'ai' : !setup.stt ? 'stt' : !setup.retrieval ? 'retrieval' : null;
-    const row = (key: 'ai' | 'stt' | 'retrieval', label: string, hint: string): GuideListRow =>
+    const firstTodo = !setup.ai ? 'ai' : !setup.stt ? 'stt' : null;
+    const row = (key: 'ai' | 'stt' , label: string, hint: string): GuideListRow =>
       [label, setup[key] ? 'done' : firstTodo === key ? 'now' : 'todo', setup[key] ? undefined : hint];
     rows.push(row('ai', tr('AI provider'), tr('Paste a key')));
     rows.push(row('stt', tr('Speech-to-text'), tr('Pick one')));
-    rows.push(row('retrieval', tr('Retrieval'), tr('Optional')));
     return (
       <GuideCard
         anchor='[data-guide="nav-ai-providers"]'
@@ -153,7 +150,7 @@ export const SettingsGuide: React.FC = () => {
         dx={60}
         stepId="keys"
         title={tr('Set up Natively your way.')}
-        body={tr('An AI provider is all you need. Speech-to-text and retrieval make it better.')}
+        body={tr('An AI provider is all you need. Speech-to-text adds a meeting transcript.')}
         list={rows}
         action={{ label: tr('Done'), onClick: () => dispatch({ type: 'keys_done' }), disabled: !setup.ai }}
         done={justDone}

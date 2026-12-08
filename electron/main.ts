@@ -15,14 +15,13 @@ import './llm/promptDebug';
 // Must stay above every other import — see utils/pinUserData.ts.
 import './utils/pinUserData';
 
-import { buildEmbeddingConfig } from './rag/embeddingConfigIdentity';
 import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, systemPreferences, screen, desktopCapturer, clipboard, protocol, net } from "electron"
 import * as crypto from "crypto"
 import path from "path"
 import fs from "fs"
 import os from "os"
 import { meetingPreparationText } from '../src/lib/meetingPreparation';
-import { CHAT_IMAGE_SCHEME, ChatAttachmentStore, chatAttachmentImages, chatAttachmentOwner } from './services/meeting/chatAttachments';
+import { CHAT_IMAGE_SCHEME, ChatAttachmentStore, chatAttachmentImages, materializeChatPreviews } from './services/meeting/chatAttachments';
 import { observeMeetingDeletes } from './db/meetingDeleteObservers';
 import { pathToFileURL } from 'node:url';
 import { windowsMicBlocker, windowsMicPage } from '../src/lib/micPermissionPolicy.mjs'
@@ -1379,10 +1378,8 @@ import { AppleSpeechSTT } from "./audio/AppleSpeechSTT"
 import { punctuationSourceFor } from "./llm/punctuationProvenance"
 import { configureVisionCapabilityStore } from "./llm/visionCapabilityStore"
 import { ThemeManager } from "./ThemeManager"
-import { RAGManager } from "./rag/RAGManager"
+import type { RAGManager } from "./rag/RAGManager"
 import { DatabaseManager } from "./db/DatabaseManager"
-import { isSpokenSavedLine } from "./intelligence/savedTranscriptOrigin"
-import { buildSummaryTextForSearch } from "./rag/summaryTextForSearch"
 
 /** Unified type for all STT providers with optional extended capabilities */
 type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | QwenRealtimeSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT | NvidiaNimStreamingSTT | AppleSpeechSTT) & {
@@ -1602,8 +1599,6 @@ export class AppState {
 
   private intelligenceManager: IntelligenceManager
   private themeManager: ThemeManager
-  private ragManager: RAGManager | null = null
-  private modeReferenceRetryPromise: Promise<void> | null = null
   private stabilityHeartbeatTimer: NodeJS.Timeout | null = null
   // Diagnostic-only, independently paced native-memory sampler. Normal product
   // heartbeats remain at 30 seconds; this exists only for a short-lived OOM run.
@@ -1755,12 +1750,6 @@ export class AppState {
     detach?.();
   }
 
-  // Tracks meeting IDs currently being processed by processCompletedMeetingForRAG.
-  // Without this guard, a rapid stop→start→stop cycle could enqueue the same
-  // meeting for RAG twice (e.g. recovery retry + normal completion), duplicating
-  // embedding work, slowing the meeting-end perceived latency, and racing the
-  // SQLite INSERT OR IGNORE that protects against duplicates.
-  private _ragProcessingInFlight: Set<string> = new Set();
   private _isQuitting: boolean = false;
   private _verboseLogging: boolean = false;
   // NOTE: what contextDebugLevel was before verbose logging raised it lives in
@@ -1802,7 +1791,6 @@ export class AppState {
   private _dockDebounceTimer: NodeJS.Timeout | null = null; // Debounce dock state changes
   private _dockReassertTimers: NodeJS.Timeout[] = []; // Self-verifying dock-enforcement retry timers
   private _macDockIconOverridden = false; // app.dock.setIcon() has replaced the bundle icon (see utils/disguiseIcon.ts)
-  private _ollamaBootstrapPromise: Promise<void> | null = null;
   private screenshotCaptureInProgress: boolean = false;
   private localWhisperRecoveryNotice: LocalWhisperRecoveryNotice | null = null;
   // Family-keyed stash for the generalized ONNX load-sentinel recovery
@@ -2083,46 +2071,6 @@ export class AppState {
       }
     });
     this.scheduleLegacyCopyUpgrades();
-
-    // Generalized ONNX load-sentinel consume (intent / embeddings / reranker).
-    // Runs UNCONDITIONALLY — these families are loaded on demand and a poisoned
-    // disk sentinel must be consumed regardless of the user's STT selection.
-    // Each consumer seeds its own in-memory poison flag so the first call
-    // (warmup, embed, rerank) fast-fails and the user sees a degraded
-    // experience instead of a crashloop.
-    setImmediate(() => {
-      try {
-        const { consumeLocalEmbeddingSentinel } = require('./rag/providers/LocalEmbeddingProvider');
-        const { consumeLocalRerankerSentinel } = require('./rag/LocalReranker');
-
-        // Intent-classifier poison sentinel removed 2026-09-05 with the classifier.
-
-        const embeddingPoisoned = consumeLocalEmbeddingSentinel();
-        if (embeddingPoisoned) {
-          const message = `Recovered from a local embedding crash. ${embeddingPoisoned.modelId} is skipped this launch — retrieval falls back to lexical.`;
-          console.warn(`[AppState] ${message}`);
-          this.setOnnxRecoveryNotice('embeddings', {
-            family: 'embeddings',
-            badModelId: embeddingPoisoned.modelId,
-            message,
-          });
-        }
-
-        const rerankerPoisoned = consumeLocalRerankerSentinel();
-        if (rerankerPoisoned) {
-          const message = `Recovered from a local reranker crash. ${rerankerPoisoned.modelId} is skipped this launch — retrieval falls back to cosine top-K.`;
-          console.warn(`[AppState] ${message}`);
-          this.setOnnxRecoveryNotice('reranker', {
-            family: 'reranker',
-            badModelId: rerankerPoisoned.modelId,
-            message,
-          });
-        }
-      } catch (e: any) {
-        // Non-fatal — a missing or broken consume helper must never brick startup.
-        console.warn('[AppState] ONNX sentinel consume skipped (non-fatal):', e?.message || e);
-      }
-    });
 
     // Initialize KeybindManager
     const keybindManager = KeybindManager.getInstance();
@@ -2524,27 +2472,7 @@ export class AppState {
       });
     }
 
-    // Initialize RAGManager (requires database to be ready)
-    this.initializeRAGManager()
-
-    // Check and prep Ollama embedding model
-    this.bootstrapOllamaEmbeddings()
-
-    // Prime the optional Hindsight long-term-memory server health cache (settings/env
-    // config; Noop when unconfigured). Fire-and-forget — never blocks startup.
-    // Stealth: do NOT auto-start Hindsight while undetectable — a local server
-    // still does periodic health probes, and Cloud targets would open outbound
-    // HTTPS to api.hindsight.app, both of which break undetectable network
-    // silence. Toggle-off will (re)start it.
-    if (!this.isUndetectable) {
-      try {
-        const { HindsightManager } = require('./services/HindsightManager');
-        HindsightManager.getInstance().start().catch(() => { /* never blocks startup */ });
-      } catch { /* optional */ }
-    } else {
-      console.log('[HindsightManager] Undetectable mode: Skipping auto-start (toggle-off will start it)');
-    }
-
+    this.initializeRepositoryBriefs()
     this.setupIntelligenceEvents()
 
     ProviderStatusRegistry.getInstance().setBroadcaster((channel, payload) => {
@@ -2976,424 +2904,7 @@ export class AppState {
     } catch { /* mirror only */ }
   }
 
-  // Public so the reference-file upload IPC handler can kick a retry for a
-  // file that landed in 'failed'/'lexical_only' during the embedder warm-up
-  // window (the boot-time scheduler only sees files that existed at start).
-  public scheduleModeReferenceIndexRetry(): void {
-    if (this.modeReferenceRetryPromise) return;
-    const pipeline = this.ragManager?.getEmbeddingPipeline();
-    if (!pipeline) return;
-
-    this.modeReferenceRetryPromise = pipeline.waitForReady(15000).then(async () => {
-      const { ModesManager } = require('./services/ModesManager');
-      const modesManager = ModesManager.getInstance();
-      await modesManager.retryAllLexicalOnlyFiles().catch(() => { /* logged inside */ });
-    }).catch(() => { /* provider unavailable — lexical fallback remains valid */ })
-      .finally(() => { this.modeReferenceRetryPromise = null; });
-  }
-
-  private async bootstrapOllamaEmbeddings() {
-    this._ollamaBootstrapPromise = (async () => {
-      try {
-        // SKIP when a cloud embedding provider is already available. Pulling the
-        // 274MB `nomic-embed-text` on first launch is pure waste for users who
-        // have an OpenAI/Gemini key (the RAG pipeline resolves to that cloud
-        // provider anyway), and the background pull was racing the ModelSelector
-        // window's forceRestartOllama `kill -9` — leaving a "Setting up AI
-        // memory… 0%" pill stuck forever. Only bootstrap Ollama embeddings when
-        // there is NO cloud key, i.e. Ollama is genuinely the intended provider.
-        try {
-          const { CredentialsManager } = require('./services/CredentialsManager');
-          const cm = CredentialsManager.getInstance();
-          const hasCloudEmbeddingKey =
-            !!(cm.getOpenaiApiKey() || process.env.OPENAI_API_KEY) ||
-            !!(cm.getGeminiApiKey() || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY);
-          // The key check alone missed the Natively key and a trial: a
-          // Natively-only user got `ollama serve` (and the model pull) on every
-          // launch. It also overrode a hand-picked Ollama for users with an
-          // OpenAI or Gemini key.
-          const { EmbeddingProviderResolver } = require('./rag/EmbeddingProviderResolver');
-          const { ollamaBootstrapSkipReason } = require('./rag/ollamaBootstrapGate');
-          const skipReason = ollamaBootstrapSkipReason({
-            config: buildEmbeddingConfig(),
-            buildCandidates: EmbeddingProviderResolver.buildCandidates,
-            hasCloudEmbeddingKey,
-          });
-          if (skipReason) {
-            console.log(`[AppState] Skipping Ollama embeddings bootstrap — ${skipReason}.`);
-            return;
-          }
-        } catch (guardErr: any) {
-          // Credential or settings lookup failed — fall through and attempt the bootstrap.
-          console.warn('[AppState] Ollama bootstrap guard failed (non-fatal):', guardErr?.message);
-        }
-
-        // PHASE-2C: capability resolver — even when no cloud key is
-        // configured, the user may have explicitly disabled Ollama (or
-        // configured a non-Ollama local provider). Without this gate, a fresh
-        // install's `spawn ollama` is wasted work that fills the log with
-        // ENOENT noise and can race the ModelSelector force-restart path.
-        // Only attempt to bootstrap when the user has not opted out.
-        try {
-          const { SettingsManager } = require('./services/SettingsManager');
-          const settings = SettingsManager.getInstance();
-          // Best-effort check — any missing key returns undefined and is
-          // treated as "no opt-out" (the bootstrap proceeds, matching
-          // pre-fix behavior). This is intentionally permissive: we only
-          // short-circuit when the user has clearly said NO.
-          const explicitNoOllama =
-            settings.get?.('disableOllamaBootstrap') === true ||
-            settings.get?.('localProvider') === 'none' ||
-            settings.get?.('localProvider') === 'cloud';
-          if (explicitNoOllama) {
-            console.log('[AppState] Skipping Ollama embeddings bootstrap — user has opted out (disableOllamaBootstrap/localProvider).');
-            return;
-          }
-        } catch (settingsErr: any) {
-          // Settings lookup is best-effort; failure here just falls through
-          // to the prior behavior.
-          console.warn('[AppState] Ollama bootstrap opt-out check failed (non-fatal):', settingsErr?.message);
-        }
-
-        const { OllamaBootstrap } = require('./rag/OllamaBootstrap');
-        const bootstrap = new OllamaBootstrap();
-
-        // Fire and forget — don't await this before showing the window
-        const result = await bootstrap.bootstrap('nomic-embed-text', (status: string, percent: number) => {
-          // Send progress to renderer via IPC
-          this.broadcast('ollama:pull-progress', { status, percent });
-        });
-
-        if (result === 'pulled' || result === 'already_pulled') {
-          this.broadcast('ollama:pull-complete');
-          // Re-resolve the embedding provider given that Ollama might now be available
-          if (this.ragManager) {
-             console.log('[AppState] Ollama model ready, re-evaluating RAG pipeline provider');
-             // One shared builder — this site used to omit geminiKeys (killing key
-             // rotation) and would have omitted the Natively key the same way.
-             // Whether Ollama is running is not part of the config, so without
-             // this the call saw "config unchanged" and stayed on the bundled
-             // model until restart (code review 2026-11-21).
-             this.ragManager.getEmbeddingPipeline().markConfigStale();
-             this.ragManager.initializeEmbeddings(buildEmbeddingConfig());
-             this.scheduleModeReferenceIndexRetry();
-          }
-        }
-      } catch (err) {
-         console.error('[AppState] Failed to bootstrap Ollama:', err);
-      }
-    })();
-  }
-
-  private initializeRAGManager(): void {
-    try {
-      const db = DatabaseManager.getInstance();
-      const sqliteDb = db.getDb();
-
-      if (sqliteDb) {
-        // Credentials, the Gemini rotation pool and the provider-scope policy are
-        // all assembled by buildEmbeddingConfig() now — see the note there about
-        // the four sites that used to hand-roll this and had already drifted.
-        this.ragManager = new RAGManager({
-            db: sqliteDb,
-            dbPath: db.getDbPath(),
-            extPath: db.getExtPath(),
-            ...buildEmbeddingConfig(),
-        });
-        this.ragManager.setLLMHelper(this.processingHelper.getLLMHelper());
-
-        // Modes reference files must use the same initialized EmbeddingPipeline as
-        // the main RAG stack. A private, never-initialized pipeline marks every
-        // upload as lexical_only even after Gemini/Ollama embeddings are ready.
-        const { ModesManager } = require('./services/ModesManager');
-        const modeEmbeddingPipeline = this.ragManager.getEmbeddingPipeline();
-        ModesManager.getInstance().setSharedEmbeddingPipeline(modeEmbeddingPipeline);
-        // Background re-indexing tells the Modes Manager badges, as uploads do.
-        ModesManager.getInstance().setReferenceIndexStatusListener((event: { modeId: string; fileId: string; phase: 'indexing' | 'done' }) => {
-          BrowserWindow.getAllWindows().forEach((win) => {
-            if (!win.isDestroyed()) win.webContents.send('mode-file-index-status', event);
-          });
-        });
-        this.scheduleModeReferenceIndexRetry();
-
-        // Context Intelligence V3: hand the engine LAZY access to the meeting
-        // retriever. IntelligenceManager was constructed before this block, so a
-        // provider closure is passed rather than the instance — it also means a
-        // later RAGManager re-init is picked up without re-wiring.
-        try {
-          this.intelligenceManager?.setMeetingRagProvider?.(
-            () => this.ragManager ?? null,
-          );
-        } catch (e) { console.warn('[AppState] V3 meeting RAG wiring skipped:', e); }
-
-        // A meeting's summary goes into search when its notes are SAVED, not
-        // when the meeting ends (the notes do not exist yet at that point). The
-        // listener reads this.ragManager lazily, like the provider above, so a
-        // later re-init is picked up.
-        try {
-          this.intelligenceManager?.setMeetingNotesSavedListener?.((meetingId: string) => {
-            const rag = this.ragManager;
-            if (!rag) return;
-            rag.indexMeetingSummary(meetingId).catch((e: any) =>
-              console.warn('[AppState] Summary indexing failed (non-fatal):', e?.message || e));
-          });
-        } catch (e) { console.warn('[AppState] notes-saved wiring skipped:', e); }
-
-        // Background indexing jobs (past-meeting re-index, clean-ups, the
-        // provider-switch re-index) stand down while a meeting is running. They
-        // ask here rather than keep their own flag: one meeting's teardown can
-        // finish after the next meeting has started.
-        try {
-          this.ragManager.setMeetingActiveProbe?.(() => this.isMeetingActive);
-        } catch (e) { console.warn('[AppState] meeting-active wiring skipped:', e); }
-
-        console.log('[AppState] RAGManager initialized');
-      }
-    } catch (error) {
-      console.error('[AppState] Failed to initialize RAGManager:', error);
-    }
-
-    // Initialize Knowledge Orchestrator
-    try {
-      const db = DatabaseManager.getInstance();
-      const sqliteDb = db.getDb();
-
-      if (sqliteDb && KnowledgeDatabaseManagerClass && KnowledgeOrchestratorClass) {
-        const knowledgeDb = new KnowledgeDatabaseManagerClass(sqliteDb);
-        this.knowledgeOrchestrator = new KnowledgeOrchestratorClass(knowledgeDb);
-
-        // Role Insight owns its own tables in the same SQLite file. It needs the
-        // raw handle, which KnowledgeDatabaseManager does not expose, so it is
-        // attached here. Guarded: a failure disables only Role Insight.
-        try {
-          this.knowledgeOrchestrator.attachRoleInsight?.(sqliteDb);
-        } catch (e) {
-          console.warn('[AppState] Role Insight attach skipped:', e);
-        }
-
-        // Wire up LLM functions
-        const llmHelper = this.processingHelper.getLLMHelper();
-
-        // generateContent function for LLM calls
-        // Join ALL content parts (some callers — e.g. live negotiation coaching —
-        // pass [{text: systemPrefix}, {text: prompt}]; reading only [0] dropped the
-        // prompt). Single-item callers (extraction, script) are unaffected.
-        const joinContents = (contents: any[]) =>
-          (Array.isArray(contents) ? contents : [contents])
-            .map((c: any) => (typeof c === 'string' ? c : c?.text || ''))
-            .filter(Boolean)
-            .join('\n\n');
-        this.knowledgeOrchestrator.setGenerateContentFn(async (contents: any[]) => {
-          return await llmHelper.generateContentStructured(joinContents(contents), { dataScopes: ['profile_history'] });
-        });
-
-        // Low-latency generation for LIVE negotiation coaching (spoken in real
-        // time): Flash-first chain so the tactical note appears fast. The AOT
-        // negotiation script + all extraction keep the quality-first fn above.
-        if (typeof this.knowledgeOrchestrator.setLiveCoachingContentFn === 'function') {
-          this.knowledgeOrchestrator.setLiveCoachingContentFn(async (contents: any[]) => {
-            // Deliberately NOT on the fast path - this returns a tacticalNote + exactScript the user reads
-            // and says aloud, so it is not an "invisible call". The fast rung also caps
-            // output at 256 tokens, and a truncated coaching JSON degrades to a canned
-            // fallback mid-negotiation with nothing pointing at the setting that caused it.
-            return await llmHelper.generateContentStructured(joinContents(contents), { dataScopes: ['profile_history'] });
-          });
-        }
-
-        // Company-research search provider (Tavily key → Natively API → none),
-        // resolved per AOT run so keys added/changed mid-session take effect.
-        // Same cascade the manual profile:research-company handler uses; without
-        // this the JD-upload AOT pipeline always fell back to LLM-only dossiers.
-        if (typeof this.knowledgeOrchestrator.setSearchProviderResolver === 'function') {
-          const {
-            resolveCompanySearchProvider,
-          } = require('./services/resolveCompanySearchProvider');
-          this.knowledgeOrchestrator.setSearchProviderResolver(resolveCompanySearchProvider);
-        }
-
-        // Is company research appropriate in the active mode? (Routing audit,
-        // 2026-09-04.) The orchestrator's dossier gate was mode-blind, so a
-        // Team Meet or Lecture turn containing a bare token like "reviews" or
-        // "funding" could put a query on the wire to an external search
-        // provider whenever a JD was still loaded from an earlier session.
-        //
-        // In exactly those modes the result is discarded: the intercept gate in
-        // LLMHelper runs AFTER processQuestion returns, so the research had
-        // already happened and its output was thrown away. The call could never
-        // change the answer, only leak the query and spend the budget.
-        //
-        // Reuses the SAME predicate as that gate, so the two cannot drift: the
-        // modes that discard the result are exactly the modes that no longer
-        // request it. Resolved per call because the user switches modes
-        // mid-session. Optional-capability guard matches the sibling wiring
-        // above, so an older premium build without the setter is unaffected.
-        if (typeof this.knowledgeOrchestrator.setCompanyResearchAllowedFn === 'function') {
-          this.knowledgeOrchestrator.setCompanyResearchAllowedFn(() => {
-            try {
-              // Local require, matching every other ModesManager use in this
-              // file: the module is not statically imported here.
-              const { ModesManager } = require('./services/ModesManager');
-              return ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed();
-            } catch {
-              // Never let a mode-lookup failure disable a paid capability.
-              return true;
-            }
-          });
-        }
-
-        // Embedding function — lazily delegate to the cascaded EmbeddingPipeline
-        // (OpenAI → Gemini → Ollama → Local bundled model).
-        // We await waitForReady() so uploads during boot wait for the pipeline
-        // instead of immediately throwing 'not ready'.
-        const self = this;
-        const embedWithProducerMetadata = async (text: string) => {
-          const pipeline = self.ragManager?.getEmbeddingPipeline();
-          if (!pipeline) throw new Error('RAG pipeline not available');
-          await pipeline.waitForReady();
-          return await pipeline.getEmbeddingWithFallback(text);
-        };
-        this.knowledgeOrchestrator.setEmbedFn(async (text: string) => {
-          return (await embedWithProducerMetadata(text)).embedding;
-        });
-        if (typeof this.knowledgeOrchestrator.setEmbedWithMetadataFn === 'function') {
-          this.knowledgeOrchestrator.setEmbedWithMetadataFn(embedWithProducerMetadata);
-        }
-        // Ingest embeds its nodes a BATCH at a time through this (2026-09-19): ten
-        // concurrent single-text requests per batch drew 429s from the embed route
-        // and silently demoted a whole résumé's nodes to the bundled model's space.
-        if (typeof (this.knowledgeOrchestrator as any).setEmbedBatchWithMetadataFn === 'function') {
-          (this.knowledgeOrchestrator as any).setEmbedBatchWithMetadataFn(async (texts: string[]) => {
-            const pipeline = self.ragManager?.getEmbeddingPipeline();
-            if (!pipeline) throw new Error('RAG pipeline not available');
-            await pipeline.waitForReady();
-            return await pipeline.getEmbeddingsWithFallback(texts);
-          });
-        }
-        // Report the active document-embedder's composite space so the orchestrator
-        // can detect knowledge nodes embedded in an OLD space (e.g. after a
-        // gemini-embedding-001 → -2 upgrade) and re-embed them, instead of silently
-        // comparing v1 node vectors against v2 query vectors (same dims = no dim guard).
-        if (typeof this.knowledgeOrchestrator.setActiveSpaceFn === 'function') {
-          this.knowledgeOrchestrator.setActiveSpaceFn(() => {
-            return self.ragManager?.getEmbeddingPipeline()?.getActiveSpaceKey();
-          });
-        }
-        if (typeof this.knowledgeOrchestrator.setEmbedQueryFn === 'function') {
-          this.knowledgeOrchestrator.setEmbedQueryFn(async (text: string) => {
-            const pipeline = self.ragManager?.getEmbeddingPipeline();
-            if (!pipeline) throw new Error('RAG pipeline not available');
-            await pipeline.waitForReady();
-            return await pipeline.getEmbeddingForQuery(text);
-          });
-        }
-        // Fast on-device query embedder for the latency-critical knowledge path.
-        // The orchestrator dimension-checks `dimensions` against the index and
-        // only uses `embed` (bundled MiniLM, ~10ms) when compatible — otherwise
-        // it falls back to the cloud embedFn above so retrieval stays correct.
-        if (typeof this.knowledgeOrchestrator.setFastQueryEmbedFn === 'function') {
-          this.knowledgeOrchestrator.setFastQueryEmbedFn(() => {
-            const pipeline = self.ragManager?.getEmbeddingPipeline();
-            return {
-              dimensions: pipeline?.localDimensions ?? null,
-              // Composite space of the local embedder — the orchestrator gates the
-              // fast path on space identity (not just dimension), so a same-dim but
-              // different-space collision can't silently produce garbage similarity.
-              space: pipeline?.localSpaceKey ?? null,
-              embed: async (text: string) => {
-                if (!pipeline) return null;
-                // Await readiness so the FIRST cold-session question still gets the
-                // local fast path (the local fallback provider is only assigned
-                // once the pipeline finishes init). Without this, the very query
-                // prewarm targets would silently fall back to the cloud embedder.
-                // Swallow errors — getEmbeddingForQueryLocalOnly returns null on
-                // any failure and the orchestrator falls back to embedFn.
-                try { await pipeline.waitForReady(); } catch { /* fall through */ }
-                return await pipeline.getEmbeddingForQueryLocalOnly(text);
-              },
-            };
-          });
-        }
-
-        // Kick a knowledge re-embed once the embedding pipeline is ready. CRITICAL:
-        // the orchestrator's constructor fires refreshCache()→ensureEmbeddingSpace()
-        // BEFORE setActiveSpaceFn is wired above, so that initial pass no-ops (no active
-        // space yet). Without this explicit kick, a v1→v2 model upgrade would leave the
-        // resume/JD nodes stranded in the old space — _spaceGatedNodes would exclude them
-        // and semantic retrieval would silently return nothing until the user re-uploaded.
-        // This is the knowledge-base analogue of RAGManager.scheduleAutoReindex's self-heal.
-        if (typeof this.knowledgeOrchestrator.ensureEmbeddingSpace === 'function') {
-          const ko = this.knowledgeOrchestrator;
-          (async () => {
-            try {
-              await self.ragManager?.getEmbeddingPipeline()?.waitForReady();
-              await ko.ensureEmbeddingSpace();
-            } catch (e: any) {
-              console.warn('[main] Knowledge ensureEmbeddingSpace kick failed (non-fatal):', e?.message || e);
-            }
-          })();
-        }
-
-        // Phase 1: transcript-aware intent hint. The orchestrator (premium) has
-        // no SessionTracker reference (package boundary), so the app layer reads
-        // the rolling ~180s transcript here and hands back a lightweight verdict.
-        // We inspect only the last 1-2 INTERVIEWER turns for comp evidence — NOT
-        // the whole window (that caused topic-bleed) and NOT the candidate's own
-        // typed question (classified separately). Cheap + synchronous.
-        if (typeof this.knowledgeOrchestrator.setConversationContextProvider === 'function') {
-          this.knowledgeOrchestrator.setConversationContextProvider(() => {
-            if (!textHasCompEvidence) return null;
-            try {
-              const items = self.intelligenceManager?.getContext(180) ?? [];
-              const interviewerTurns = items.filter((i: any) => i.role === 'interviewer');
-              const lastTwo = interviewerTurns.slice(-2);
-              const lastInterviewerTurn = lastTwo.length ? lastTwo[lastTwo.length - 1].text : undefined;
-              const recentInterviewerComp = lastTwo.some((i: any) => textHasCompEvidence!(i.text));
-              return { recentInterviewerComp, lastInterviewerTurn };
-            } catch {
-              return null;
-            }
-          });
-        }
-
-        // Attach KnowledgeOrchestrator to LLMHelper
-        llmHelper.setKnowledgeOrchestrator(this.knowledgeOrchestrator);
-
-        // Restore persisted toggle states so UI reflects what the user left them as.
-        // NOTE: groqFastTextMode is now restored unconditionally in the AppState constructor
-        // so it is not repeated here.
-        const sm = SettingsManager.getInstance();
-        // Profile Intelligence is Pro or trial (services/proAccess.ts). A licence
-        // or trial that ended while the app was closed leaves knowledgeMode true
-        // on disk; restoring it would keep the résumé and JD in answers. The
-        // setting is kept, so a renewed licence turns it back on next launch.
-        let profileAllowed = false;
-        try {
-          const { isProOrTrialActive } = require('./services/proAccess') as typeof import('./services/proAccess');
-          profileAllowed = isProOrTrialActive();
-        } catch {
-          profileAllowed = false;
-        }
-        if (sm.get('knowledgeMode') && !profileAllowed) {
-          console.log('[AppState] Knowledge mode not restored: no Pro licence or active trial');
-        }
-        if (sm.get('knowledgeMode') && profileAllowed) {
-          this.knowledgeOrchestrator.setKnowledgeMode(true);
-          console.log('[AppState] Knowledge mode restored from settings');
-          // Pre-warm the provider prompt cache off the hot path so the first
-          // question of the session doesn't pay full cold-prefill TTFT. Gated
-          // on knowledge mode being active AND a resume being present (only then
-          // is a session likely imminent). Best-effort, non-blocking.
-          if (this.knowledgeOrchestrator.isKnowledgeMode()) {
-            llmHelper.prewarmPromptCache().catch((_e: any): void => {});
-          }
-        }
-
-        console.log('[AppState] KnowledgeOrchestrator initialized');
-      }
-    } catch (error) {
-      console.error('[AppState] Failed to initialize KnowledgeOrchestrator:', error);
-    }
-
+  private initializeRepositoryBriefs(): void {
     // The user's GitHub repositories (#781): resume any brief build cut off by
     // the last quit. Independent of the orchestrator; it only reads the résumé's
     // GitHub login through it when one exists.
@@ -3411,6 +2922,8 @@ export class AppState {
       console.error('[AppState] Failed to initialize repository briefs:', error);
     }
   }
+
+  public scheduleModeReferenceIndexRetry(): void {}
 
   private setupAutoUpdater(): void {
     // Keep downloads user-initiated so the renderer's "Update Now" CTA is the
@@ -3926,9 +3439,6 @@ export class AppState {
       punctuationSource: punctuationSourceFor(seg.transcriberId, true),
     });
     if (!inserted) return;
-    if (this.ragManager) {
-      this.ragManager.feedLiveTranscript([{ speaker, text: seg.text, timestamp: seg.timestamp }]);
-    }
     if (this.isAutoAnswerActive() && recoveredLineMayBeAnswered(seg, Date.now())) {
       this.simpleAutoAnswer.ingest({
         speaker: 'interviewer',
@@ -4015,15 +3525,6 @@ export class AppState {
     noteCandidate: (id, gen) => this.intelligenceManager.noteAutoAnswerCandidate(id, gen),
     speculativeSnapshot: () => this.intelligenceManager.getSpeculativeSnapshot(),
     prefetchAnswer: (id, text) => this.intelligenceManager.prefetchAutoAnswer(id, text),
-    // The retrieval query's embedding, started when the interviewer stops rather
-    // than when the final lands (~0.7 s later). Filler words are stripped as the
-    // orchestrator strips them from the question, so the texts line up.
-    warmQuery: (text) => {
-      try {
-        const { stripSttFillers } = require('./context-intelligence/question/turn-classifier');
-        this.ragManager?.getEmbeddingPipeline()?.warmQueryEmbedding(stripSttFillers(text) || text);
-      } catch { /* speculative */ }
-    },
     ...((process.env.NATIVELY_AUTO_ANSWER_JUDGE || '').toLowerCase() === 'off' ? {} : {
       // The decision cascade (premium/electron/autoAnswer/decider) wraps the LLM judge. Packaged
       // builds default to NATIVELY_AUTO_ANSWER_DECIDER=off, which calls the judge exactly as
@@ -4674,15 +4175,6 @@ export class AppState {
           sttProvider: sttId,
           punctuationSource: punctuationSourceFor(sttId, segment.isFinal),
         } as any);
-      }
-
-      // Feed final transcript to JIT RAG indexer
-      if (segment.isFinal && this.ragManager && !micEcho) {
-        this.ragManager.feedLiveTranscript([{
-          speaker: speaker,
-          text: segment.text,
-          timestamp: Date.now()
-        }]);
       }
 
       const payload = {
@@ -7994,26 +7486,17 @@ export class AppState {
       || settings.get('providerDataScopes')?.screenshots === false) {
       return entries.map(entry => ({ ...entry, images: chatAttachmentImages(meetingId, entry) }));
     }
-    // Legacy previews can be materialized when an old meeting has no originals.
-    // The request builder selects the images that fit the provider's payload.
-    let remaining = 5;
+    // Original files remain attached. Older records may only have previews.
     const store = new ChatAttachmentStore(app.getPath('userData'));
-    const owner = chatAttachmentOwner(meetingId);
     const result = entries.map(entry => ({ ...entry, images: chatAttachmentImages(meetingId, entry) }));
     try {
       for (let index = entries.length - 1; index >= 0; index--) {
         const entry = entries[index];
         if (entry.synthetic || hasOnDeviceScreenText(entry.screenContext)) continue;
-        const imagePaths = (entry.attachmentIds ?? []).map(id => store.resolve(owner, id)).filter((file): file is string => file !== null);
-        for (const preview of (entry.images ?? []).slice(0, remaining)) {
-          const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(preview);
-          if (!match || match[2].length > 2_000_000) continue;
+        const imagePaths = store.resolveMeetingFiles(meetingId, [entry]);
+        if (!imagePaths.length && entry.images?.length) {
           this.resumedChatImageDir ??= await fs.promises.mkdtemp(path.join(app.getPath('userData'), 'resume-chat-'));
-          const ext = match[1] === 'jpeg' ? 'jpg' : match[1];
-          const imagePath = path.join(this.resumedChatImageDir, `${index}-${imagePaths.length}.${ext}`);
-          await fs.promises.writeFile(imagePath, Buffer.from(match[2], 'base64'), { flag: 'wx', mode: 0o600 });
-          imagePaths.push(imagePath);
-          remaining--;
+          imagePaths.push(...await materializeChatPreviews(entry.images, this.resumedChatImageDir));
         }
         if (imagePaths.length) result[index] = { ...result[index], imagePaths };
       }
@@ -8409,10 +7892,8 @@ export class AppState {
       let microphoneCaptureOwnedByInit = this.microphoneCapture;
       let systemSttOwnedByInit = this.googleSTT;
       let userSttOwnedByInit = this.googleSTT_User;
-      let ragManagerOwnedByInit = this.ragManager;
       let systemSttStartedByInit = false;
       let userSttStartedByInit = false;
-      let liveIndexingStartedByInit = false;
       const abortStaleAudioInit = () => {
         if (this.systemAudioCapture === systemCaptureOwnedByInit) {
           (this.systemAudioCapture as any)?.__disarmStuckWatchdog?.();
@@ -8429,9 +7910,6 @@ export class AppState {
         }
         if (userSttStartedByInit) {
           if (this.googleSTT_User === userSttOwnedByInit) this.googleSTT_User?.stop();
-        }
-        if (liveIndexingStartedByInit) {
-          if (this.ragManager === ragManagerOwnedByInit) this.ragManager?.stopLiveIndexing?.();
         }
       };
 
@@ -8482,7 +7960,6 @@ export class AppState {
             microphoneCaptureOwnedByInit = this.microphoneCapture;
             systemSttOwnedByInit = this.googleSTT;
             userSttOwnedByInit = this.googleSTT_User;
-            ragManagerOwnedByInit = this.ragManager;
           }
 
           // LAZY INIT: Ensure pipeline is ready (if not reconfigured above)
@@ -8495,7 +7972,6 @@ export class AppState {
           microphoneCaptureOwnedByInit = this.microphoneCapture;
           systemSttOwnedByInit = this.googleSTT;
           userSttOwnedByInit = this.googleSTT_User;
-          ragManagerOwnedByInit = this.ragManager;
 
           // Per-channel isolated start (F-105) — mic first for the HAL
           // ordering invariant; a mic failure no longer prevents the system
@@ -8505,12 +7981,6 @@ export class AppState {
           systemSttStartedByInit = channelsStarted.system;
         } else {
           console.log('[Main] Ambient AI Chat enabled — skipping mic/system audio capture and STT for this session.');
-        }
-
-        // Start JIT RAG live indexing
-        if (this.ragManager) {
-          this.ragManager.startLiveIndexing('live-meeting-current');
-          liveIndexingStartedByInit = true;
         }
 
         if (!isCurrentMeeting()) {
@@ -8916,7 +8386,6 @@ export class AppState {
     // in-flight teardown as `_pendingTeardown` so a fast start→stop→start
     // sequence awaits this completion in startMeeting() before booting a new
     // session on the (still-shared) STT instances.
-    const ragManager = this.ragManager;
     this._pendingTeardown = (async () => {
       // CRITICAL ORDERING: await the native capture teardown FIRST, before any
       // of the STT/RAG drain below. startMeeting() awaits this whole
@@ -8975,33 +8444,6 @@ export class AppState {
         // The first-run guide's step 5 opens exactly this meeting (services/firstRunGuideStore.ts).
         try { applyGuideEvent({ type: 'meeting_saved', meetingId }); } catch (e) { console.warn('[Main] guide not told about the saved meeting:', (e as Error)?.message); }
 
-        // 5. RAG cleanup — same logic as before, just inside the BG IIFE.
-        if (meetingId) {
-          if (ragManager) {
-            await ragManager.stopLiveIndexing();
-            console.log('[Main] Live RAG indexing stopped.');
-          }
-          // Zero-eligible sessions (manual chat only — deep-run 2 issue 11)
-          // skip RAG entirely: the transcript re-read below has no provenance
-          // columns, so chat/assistant text would be chunked and embedded as
-          // meeting content.
-          if ((stopResult?.memoryEligibleCount ?? 1) > 0) {
-            await this.processCompletedMeetingForRAG(meetingId);
-          } else {
-            console.log('[Main] No memory-eligible transcript — skipping meeting RAG processing.');
-          }
-          if (ragManager && !this.isMeetingActive) {
-            ragManager.deleteMeetingData('live-meeting-current');
-            console.log('[Main] JIT RAG provisional chunks cleaned up.');
-          } else if (this.isMeetingActive) {
-            console.log('[Main] New meeting started during cleanup — skipping live-meeting-current deletion.');
-          }
-        } else {
-          if (ragManager) {
-            await ragManager.stopLiveIndexing().catch((): void => {});
-            if (!this.isMeetingActive) ragManager.deleteMeetingData('live-meeting-current');
-          }
-        }
       } catch (err) {
         console.error('[Main] Background meeting teardown failed:', err);
       } finally {
@@ -9012,55 +8454,6 @@ export class AppState {
     // endMeeting returns NOW — the IPC handler resolves and the renderer's
     // "Stop" button transitions instantly. Total endMeeting wall-clock time
     // is now bounded by the synchronous block above (~1–5ms typical).
-  }
-
-  private async processCompletedMeetingForRAG(meetingId: string): Promise<void> {
-    if (!this.ragManager) return;
-
-    // In-flight guard: rapid teardown paths (recovery retry + normal completion,
-    // or back-to-back endMeeting calls) can enqueue the same meeting twice
-    // before the first completes. Each invocation re-reads the transcript,
-    // re-chunks, and re-queues embeddings — duplicating ~100ms-2s of work and
-    // racing the SQLite INSERT-OR-IGNORE. Short-circuit if already in flight.
-    if (this._ragProcessingInFlight.has(meetingId)) {
-      console.log(`[AppState] RAG processing for ${meetingId} already in flight — skipping duplicate.`);
-      return;
-    }
-    this._ragProcessingInFlight.add(meetingId);
-
-    try {
-      // Use the explicit meetingId passed from endMeeting() — deterministic, never
-      // picks up a concurrently started meeting the way getRecentMeetings(1) could.
-      const meeting = DatabaseManager.getInstance().getMeetingDetails(meetingId);
-      if (!meeting || !meeting.transcript || meeting.transcript.length === 0) return;
-
-      // Convert transcript to RAG format — speech only. The saved rows now
-      // carry each line's origin, so typed chat and the assistant's answers no
-      // longer get chunked and embedded as meeting content in a session that
-      // also has speech (the zero-eligible skip above only covered chat-only
-      // sessions). Filtered BEFORE preprocessing, which merges consecutive
-      // lines by speaker and would fuse a typed line into a spoken one.
-      const segments = meeting.transcript.filter(isSpokenSavedLine).map(t => ({
-        speaker: t.speaker,
-        text: t.text,
-        timestamp: t.timestamp
-      }));
-      if (segments.length === 0) return;
-
-      // The summary, if the notes already exist. They usually do not: this
-      // runs as soon as the meeting ends, while the notes are still being
-      // written. The summary is indexed by the notes-saved listener instead
-      // (see setMeetingNotesSavedListener where the RAG manager is created).
-      const summary = buildSummaryTextForSearch(meeting.detailedSummary, meeting.summary) || undefined;
-
-      const result = await this.ragManager.processMeeting(meeting.id, segments, summary);
-      console.log(`[AppState] RAG processed meeting ${meeting.id}: ${result.chunkCount} chunks`);
-
-    } catch (error) {
-      console.error('[AppState] Failed to process meeting for RAG:', error);
-    } finally {
-      this._ragProcessingInFlight.delete(meetingId);
-    }
   }
 
   private setupIntelligenceEvents(): void {
@@ -9522,7 +8915,7 @@ export class AppState {
   }
 
   public getRAGManager(): RAGManager | null {
-    return this.ragManager;
+    return null;
   }
 
   public getKnowledgeOrchestrator(): any {
@@ -10456,11 +9849,6 @@ export class AppState {
       }
       // Pro reconciler skipped while stealth is on (see startup timer below)
       // Toggle-off runs a catch-up reconcile in setUndetectable.
-      // Hindsight: stop local/Cloud server while stealth is on (health probes
-      // + Cloud HTTPS egress break undetectable network silence).
-      try { require('./services/HindsightManager').HindsightManager.getInstance().stopSync(); } catch (err) {
-        console.warn('[Stealth] Hindsight stop threw (non-fatal):', err);
-      }
     } else {
       try {
         const { usageOutbox } = require('./services/UsageOutbox');
@@ -10483,10 +9871,6 @@ export class AppState {
         void getProEntitlementReconciler().run('stealth-toggle-off');
       } catch (err) {
         console.warn('[Stealth] pro-reconcile catch-up threw (non-fatal):', err);
-      }
-      // Hindsight: restart local/Cloud server now that network is allowed again.
-      try { require('./services/HindsightManager').HindsightManager.getInstance().start().catch(() => {}); } catch (err) {
-        console.warn('[Stealth] Hindsight restart threw (non-fatal):', err);
       }
     }
 
@@ -11905,28 +11289,6 @@ async function initializeApp() {
     console.warn('[Funnel] startup failed (non-fatal):', err?.message || err);
   }
 
-  // Extensions. Until this call nothing constructed an ExtensionManager, so no
-  // extension could run in a shipped build regardless of what the on-disk
-  // registry said.
-  //
-  // This does NOT enable anything. `install()` records enabled:false
-  // unconditionally, `loadEnabled()` starts only what the user switched on, and
-  // the rerank seam still requires BOTH the `extensionRerankers` flag (default
-  // off) AND exactly one enabled reranker extension. Wiring the source in is
-  // what makes those gates reachable, not what opens them.
-  //
-  // Deliberately not awaited: an extension that is slow to start must not delay
-  // a usable window, and every failure inside is already isolated per extension.
-  try {
-    const { wireExtensions, startExtensions } = require('./services/extensions/appWiring');
-    const extensionManager = wireExtensions({ isUndetectable: () => appState.getUndetectable() });
-    void startExtensions(extensionManager);
-  } catch (err: any) {
-    // A subsystem that cannot be built leaves the built-in reranker in place,
-    // which is the correct degradation. It must never stop the app starting.
-    console.warn('[extensions] wiring failed (non-fatal):', err?.message || err);
-  }
-
   // Load the Google Service Account key for Speech-to-Text: the persisted path
   // first, then GOOGLE_APPLICATION_CREDENTIALS (set in a terminal but not for a
   // Spotlight launch).
@@ -12839,7 +12201,6 @@ if (process.env.THINKING_MATRIX === '1') {
           // The copied meetings have a transcript and no search index yet. The
           // import left the request in the database; this only saves waiting
           // for the next launch.
-          if (results.some((r) => r.imported > 0)) appState.getRAGManager()?.scheduleChunkBackfill();
         }).catch((e: any) => {
           console.warn('[Main] Old-profile meeting import skipped:', e?.message || e);
         });
@@ -12934,13 +12295,6 @@ if (process.env.THINKING_MATRIX === '1') {
     }
   })
 
-  function stopAppManagedHindsight(reason: string): void {
-    try {
-      const { HindsightManager } = require('./services/HindsightManager');
-      HindsightManager.getInstance().stopSync();
-    } catch { /* optional */ }
-  }
-
   function checkpointDatabase(reason: string): void {
     try {
       const { DatabaseManager } = require('./db/DatabaseManager');
@@ -12988,7 +12342,6 @@ if (process.env.THINKING_MATRIX === '1') {
     try { require('./services/outputs/outputsIpc').stopMcpServerOnQuit(); } catch { /* never blocks a quit */ }
     appState.stopNativeOomTraceSampling();
     nativeOomTrace.stop('will-quit');
-    stopAppManagedHindsight('will-quit');
     checkpointDatabase('will-quit');
   });
 
@@ -13005,7 +12358,6 @@ if (process.env.THINKING_MATRIX === '1') {
       webContentsUrl: urlNow || null,
     });
     console.warn('[main] render-process-gone:', details);
-    stopAppManagedHindsight('render-process-gone');
 
     // RECOVERY (2026-07-10): a renderer crash (e.g. the Fontations font trap on
     // macOS 26/27 — see the disable-features mitigation at top-of-module) kills
@@ -13141,7 +12493,6 @@ if (process.env.THINKING_MATRIX === '1') {
     // persistence loss. Only close on an actual teardown, where the child
     // exodus is part of the quit.
     if (appState.isQuitting?.()) {
-      stopAppManagedHindsight('child-process-gone');
       emergencyCloseDatabase('child-process-gone');
     }
   });
@@ -13266,7 +12617,6 @@ if (process.env.THINKING_MATRIX === '1') {
     // Stop an app-managed Hindsight server SYNCHRONOUSLY (kills the detached process group
     // → no orphaned Python/Postgres). No-op unless we spawned one. Must be sync: the app
     // can exit before any async kill completes.
-    stopAppManagedHindsight('before-quit');
 
     // Review-prompt service: close any in-flight session so total_usage_ms
     // captures this run, then flush the debounced state write (250ms window)

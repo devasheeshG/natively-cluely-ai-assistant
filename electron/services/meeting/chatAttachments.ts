@@ -1,10 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isChatAttachment } from './chatAttachmentMetadata';
 export { isChatAttachment } from './chatAttachmentMetadata';
 
 const OWNER = /^[a-f0-9]{64}$/;
+
+export async function materializeChatPreviews(previews: readonly string[], directory: string): Promise<string[]> {
+    const files: string[] = [];
+    for (const preview of previews) {
+        const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(preview);
+        if (!match || match[2].length > 2_000_000) continue;
+        const file = path.join(directory, `${randomUUID()}.${match[1] === 'jpeg' ? 'jpg' : match[1]}`);
+        await fs.promises.writeFile(file, Buffer.from(match[2], 'base64'), { flag: 'wx', mode: 0o600 });
+        files.push(file);
+    }
+    return files;
+}
 
 export const CHAT_IMAGE_SCHEME = 'natively-chat-image';
 export const chatAttachmentOwner = (meetingId: string) => createHash('sha256').update(meetingId).digest('hex');
@@ -66,6 +78,12 @@ export class ChatAttachmentStore {
         } catch {
             return null;
         }
+    }
+
+    resolveMeetingFiles(meetingId: string, entries: readonly { attachmentIds?: string[] }[]): string[] {
+        const owner = chatAttachmentOwner(meetingId);
+        const ids = new Set(entries.flatMap(entry => entry.attachmentIds ?? []));
+        return [...ids].map(id => this.resolve(owner, id)).filter((file): file is string => file !== null);
     }
 
     delete(meetingId: string): void {

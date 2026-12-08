@@ -111,10 +111,6 @@ const REFERENCE_SECTION_SEPARATOR = '\n\n---\n\n';
 /** A section carrying less than this is a stub, not evidence — the file is
  *  reported as omitted instead of being shown as a name plus two sentences. */
 const MIN_REFERENCE_BODY_CHARS = 200;
-/** Automatically replay earlier images only when the current turn supplies
- * fewer than this many. Explicit attachments have their own input limit. */
-export const DIRECT_ASSIST_MAX_DISPATCH_IMAGES = 5;
-
 const referenceSectionHeader = (fileName: string): string => `# ${fileName}\n\n`;
 
 function normalizeReferenceFiles(
@@ -403,30 +399,10 @@ interface CarriedHistoryImages {
 
 function selectCarriedHistoryImages(
   history: readonly DirectAssistNormalizedHistoryTurn[],
-  currentImageCount: number,
 ): CarriedHistoryImages {
-  // A separate follow-up can revisit the entire latest screenshot set.
-  // Current attachments still take precedence when both sets are present.
-  const latestRaw = !currentImageCount ? history.findLast(turn => !turn.imageDescription && turn.imagePaths.length > 0) : undefined;
-  const room = Math.max(DIRECT_ASSIST_MAX_DISPATCH_IMAGES - currentImageCount, latestRaw?.imagePaths.length ?? 0);
-  if (room <= 0) return { paths: [], positionsByTurn: new Map() };
-  // Newest first so the most recent screen wins the last free slot; the result
-  // is reversed back to history order because that is the order the model reads
-  // the turns in, and numbering them any other way makes the breadcrumbs lie.
-  const picked: { turnIndex: number; path: string }[] = [];
-  for (let i = history.length - 1; i >= 0 && picked.length < room; i -= 1) {
-    // A transcribed turn does not need ANY of its bytes re-sent. The text
-    // answers the same questions for a fraction of the tokens, and unlike the
-    // image it survives a text-only model, a provider that may not receive
-    // images, and the file being unlinked. Bytes are the fallback for a turn
-    // nothing has transcribed yet.
-    if (history[i].imageDescription) continue;
-    const turnImages = history[i].imagePaths;
-    for (let j = turnImages.length - 1; j >= 0 && picked.length < room; j -= 1) {
-      picked.push({ turnIndex: i, path: turnImages[j] });
-    }
-  }
-  picked.reverse();
+  const picked = history.flatMap((turn, turnIndex) =>
+    turn.imagePaths.map(path => ({ turnIndex, path })),
+  );
   const positionsByTurn = new Map<number, number[]>();
   picked.forEach((entry, index) => {
     const positions = positionsByTurn.get(entry.turnIndex);
@@ -749,7 +725,7 @@ function renderUserPrompt(request: DirectAssistRequest, parts: MutablePromptPart
     request.requestedFormat ? `Response format: ${request.requestedFormat}` : '',
   ].filter(Boolean).join('\n');
   // Recomputed here, not passed in: see selectCarriedHistoryImages.
-  const carried = selectCarriedHistoryImages(parts.history, request.imagePaths.length);
+  const carried = selectCarriedHistoryImages(parts.history);
   const attachmentNotice = [
     request.imagePaths.length
       ? `${request.imagePaths.length} current image attachment${request.imagePaths.length === 1 ? '' : 's'} accompanies this request.`
@@ -1120,7 +1096,7 @@ export function prepareDirectAssistPrompt(input: DirectAssistRequestInput | Dire
     // shed the very turns these came from, and an image with no breadcrumb is
     // a picture of a stale screen the model cannot place.
     historyImagePaths: Object.freeze(
-      selectCarriedHistoryImages(parts.history, request.imagePaths.length).paths,
+      selectCarriedHistoryImages(parts.history).paths,
     ),
     trimmedFields: Object.freeze(trimmedFields),
     shortenedFields: Object.freeze(shortenedFields),

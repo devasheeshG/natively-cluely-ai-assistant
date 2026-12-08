@@ -444,6 +444,7 @@ describe('resuming a saved meeting (database)', () => {
             const session = new SessionTracker();
             const persistence = new MeetingPersistence(session, llm());
             const id = persistence.beginLiveMeeting(Date.now() - 2000, { preparation: `Brief for ${label}` });
+            session.addTranscript({ speaker: 'interviewer', text: `Search fixture for ${label}`, timestamp: Date.now(), final: true });
             const files = Array.from({ length: count }, (_, i) => {
                 const file = path.join(tmpDir, `${label}-${i}.png`);
                 fs.writeFileSync(file, `${label}:${i}`);
@@ -473,6 +474,19 @@ describe('resuming a saved meeting (database)', () => {
         assert.equal(db.putMeetingChatMessage(first, { id: 'p', role: 'user', content: 'Post-call prompt' }), true);
         assert.equal(db.putMeetingChatMessage(first, { id: 'a', role: 'assistant', content: 'Post-call reply' }), true);
         assert.deepEqual(db.getMeetingDetails(first).postCallChat.map(row => row.content), ['Post-call prompt', 'Post-call reply']);
+        const { savedMeetingQuestion } = require(dist('services/meeting/savedMeetingQuestion.js'));
+        const request = savedMeetingQuestion(db.getMeetingDetails(first), 'Can you see each one?', tmpDir);
+        assert.match(request.userPrompt, /Can you see each one\?/);
+        assert.match(request.userPrompt, /Post-call prompt/);
+        assert.match(request.userPrompt, /Brief for first/);
+        assert.doesNotMatch(request.userPrompt, /Brief for second/);
+        assert.deepEqual(request.imagePaths.map(file => fs.readFileSync(file, 'utf8')),
+            Array.from({ length: 31 }, (_, i) => `first:${i}`));
+        assert.deepEqual(request.previews, []);
+        assert.deepEqual(db.searchTranscriptLines(['search fixture for first']).map(hit => hit.meetingId), [first]);
+        const secondRequest = savedMeetingQuestion(db.getMeetingDetails(second), 'What was on screen?', tmpDir);
+        assert.equal(secondRequest.imagePaths.length, 24);
+        assert.ok(secondRequest.imagePaths.every(file => fs.readFileSync(file, 'utf8').startsWith('second:')));
         assert.equal(db.deleteMeeting(first), true);
         assert.equal(store.resolve(chatAttachmentOwner(first), one[0].attachmentIds[0]), null);
         assert.ok(store.resolve(chatAttachmentOwner(second), two[0].attachmentIds[0]));

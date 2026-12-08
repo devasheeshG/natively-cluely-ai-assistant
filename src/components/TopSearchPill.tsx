@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useT } from '../i18n';
 import { createPortal } from 'react-dom';
-import { Search, Sparkles, FileText, Brain } from 'lucide-react';
+import { Search, FileText } from 'lucide-react';
 import { motion, AnimatePresence, useIsPresent } from 'framer-motion';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { plainMeetingTitle } from '../lib/codingAnswer.mjs';
@@ -26,39 +26,12 @@ interface SearchResult {
     title: string;
     subtitle?: string;
     meetingId: string;
-}
-
-// A long-term memory (Hindsight) matching the query. Linked when the memory carries
-// the tag of the meeting it was saved from — then the row opens that meeting.
-interface MemoryHit {
-    text: string;
-    meetingId?: string;
-    meetingTitle?: string;
-    date?: string;
-}
-
-// Memory recall is a network call (local or Cloud Hindsight), so it waits for the
-// typing to settle and for a query long enough to mean something.
-const MEMORY_DEBOUNCE_MS = 250;
-const MEMORY_MIN_QUERY = 3;
-
-// Meeting matches follow the query once typing pauses, on the same beat as memory
-// recall. One letter matches almost every meeting and the next few narrow it, so
-// matching on every keystroke slid the dropdown open tall and pulled it back up
-// mid-word; settled on a pause, the dropdown only grows while you type.
-const SESSION_DEBOUNCE_MS = MEMORY_DEBOUNCE_MS;
-
-function shortDate(iso?: string): string {
-    if (!iso) return '';
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    timestampMs?: number;
 }
 
 interface TopSearchPillProps {
     meetings: Meeting[];
-    onAIQuery: (query: string) => void;
-    onLiteralSearch: (query: string) => void;
-    onOpenMeeting: (meetingId: string) => void;
+    onOpenMeeting: (meetingId: string, timestampMs?: number) => void;
     onExpansionChange?: (isExpanded: boolean) => void;
     /** Bumped to open the bar from outside it (Settings › About's Search). Each new value opens it once. */
     openRequest?: number;
@@ -192,8 +165,6 @@ const ROW_ENTER = {
 
 const TopSearchPill: React.FC<TopSearchPillProps> = ({
     meetings,
-    onAIQuery,
-    onLiteralSearch,
     onOpenMeeting,
     onExpansionChange,
     openRequest,
@@ -225,58 +196,32 @@ const TopSearchPill: React.FC<TopSearchPillProps> = ({
         setBackdropTop(bar ? Math.max(0, bar.getBoundingClientRect().bottom) : 0);
     }, [state]);
 
-    // Compute results from the query as it stood when typing paused (see
-    // SESSION_DEBOUNCE_MS). Cleared as soon as the results close, so a reopened
-    // pill never flashes the last search's sessions.
-    const [sessionQuery, setSessionQuery] = useState('');
+    const [sessionResults, setSessionResults] = useState<SearchResult[]>([]);
     useEffect(() => {
-        if (state !== 'results') {
-            setSessionQuery('');
-            return;
-        }
-        const timer = setTimeout(() => setSessionQuery(query), SESSION_DEBOUNCE_MS);
-        return () => clearTimeout(timer);
-    }, [query, state]);
-
-    const sessionResults = useMemo(() => {
-        if (state !== 'results' || !sessionQuery.trim()) return [];
-        return searchMeetings(meetings, sessionQuery);
-    }, [meetings, sessionQuery, state]);
-
-    // Long-term memories for the query. Each request carries an id; a response for an
-    // older query (the user kept typing) is dropped. Cleared whenever the pill closes
-    // or the query gets too short, so a reopened pill never flashes stale memories.
-    const [memoryHits, setMemoryHits] = useState<MemoryHit[]>([]);
-    const memoryRequest = useRef(0);
-    useEffect(() => {
-        const q = query.trim();
-        const id = ++memoryRequest.current;
-        if (state !== 'results' || q.length < MEMORY_MIN_QUERY || !window.electronAPI?.searchMemories) {
-            setMemoryHits([]);
-            return;
-        }
+        const text = query.trim();
+        setSessionResults([]);
+        if (state !== 'results' || !text) return;
+        let cancelled = false;
         const timer = setTimeout(async () => {
             try {
-                const res = await window.electronAPI.searchMemories!(q);
-                if (id !== memoryRequest.current) return;
-                setMemoryHits(res?.enabled && Array.isArray(res.results) ? res.results : []);
+                const response = await window.electronAPI.searchGlobalMeetings(text);
+                if (cancelled) return;
+                setSessionResults(response.results.map(hit => ({
+                    id: hit.meetingId,
+                    meetingId: hit.meetingId,
+                    type: 'meeting',
+                    title: hit.title,
+                    subtitle: hit.snippet,
+                    timestampMs: hit.timestampMs,
+                })));
             } catch {
-                if (id === memoryRequest.current) setMemoryHits([]);
+                if (!cancelled) setSessionResults(searchMeetings(meetings, text));
             }
-        }, MEMORY_DEBOUNCE_MS);
-        return () => clearTimeout(timer);
-    }, [query, state]);
+        }, 250);
+        return () => { cancelled = true; clearTimeout(timer); };
+    }, [meetings, query, state]);
 
-    // Only a memory linked to a meeting is actionable; the rest are read in place.
-    // Memories render BELOW Sessions, so their late arrival never shifts the index of
-    // anything already on screen (Enter defaults to index 0).
-    const linkedMemories = useMemo(() => memoryHits.filter((m) => m.meetingId), [memoryHits]);
-
-    // Total selectable items: 2 (Explore section) + sessions + linked memories
-    const totalItems = 2 + sessionResults.length + linkedMemories.length;
-
-    // A highlighted memory row can vanish when a newer response lands; drop the
-    // highlight rather than leave it on nothing (Enter then falls back to index 0).
+    const totalItems = sessionResults.length;
     useEffect(() => {
         if (selectedIndex >= totalItems) setSelectedIndex(-1);
     }, [selectedIndex, totalItems]);
@@ -333,31 +278,11 @@ const TopSearchPill: React.FC<TopSearchPillProps> = ({
     }, []);
 
     const handleSelect = useCallback((index: number) => {
-        if (index === 0) {
-            // AI Query
-            onAIQuery(query);
-            close();
-        } else if (index === 1) {
-            // Literal search
-            onLiteralSearch(query);
-            close();
-        } else if (index < 2 + sessionResults.length) {
-            // Session result
-            const sessionIndex = index - 2;
-            const result = sessionResults[sessionIndex];
-            if (result) {
-                onOpenMeeting(result.meetingId);
-                close();
-            }
-        } else {
-            // Linked memory — opens the meeting it was saved from
-            const memory = linkedMemories[index - 2 - sessionResults.length];
-            if (memory?.meetingId) {
-                onOpenMeeting(memory.meetingId);
-                close();
-            }
-        }
-    }, [query, sessionResults, linkedMemories, onAIQuery, onLiteralSearch, onOpenMeeting, close]);
+        const result = sessionResults[index];
+        if (!result) return;
+        onOpenMeeting(result.meetingId, result.timestampMs);
+        close();
+    }, [sessionResults, onOpenMeeting, close]);
 
     // Keyboard handling
     useEffect(() => {
@@ -549,7 +474,7 @@ const TopSearchPill: React.FC<TopSearchPillProps> = ({
                                         focus:outline-none
                                         ${state === 'idle' ? 'cursor-default' : 'cursor-text'}
                                     `}
-                                        placeholder={t("Search or ask anything...")}
+                                        placeholder={t("Search meetings...")}
                                     />
                                 </div>
 
@@ -558,61 +483,6 @@ const TopSearchPill: React.FC<TopSearchPillProps> = ({
                                     {showResults && (
                                         <ResultsPanel>
                                                 <div className="border-t border-border-muted py-2">
-                                                    {/* Explore Section */}
-                                                    <div className="px-3 py-1">
-                                                        <div className="text-[10px] font-semibold text-text-tertiary uppercase tracking-wider mb-1">
-                                                            Explore
-                                                        </div>
-
-                                                        {/* AI Query Option */}
-                                                        <motion.button
-                                                            initial={{ opacity: 0, scale: 0.95 }}
-                                                            animate={{ opacity: 1, scale: 1 }}
-                                                            transition={{ duration: 0.2 }}
-                                                            className={`
-                                                            w-full flex items-center gap-3 px-2 py-1.5 rounded-lg text-left
-                                                            transition-colors duration-100
-                                                            ${selectedIndex === 0
-                                                                    ? 'bg-bg-item-active'
-                                                                    : 'hover:bg-bg-item-hover'
-                                                                }
-                                                        `}
-                                                            onClick={() => handleSelect(0)}
-                                                            onMouseEnter={() => setSelectedIndex(0)}
-                                                        >
-                                                            <div className="w-6 h-6 rounded-md bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center shrink-0">
-                                                                <Sparkles size={12} className="text-white" />
-                                                            </div>
-                                                            <span className="text-[13px] text-text-primary truncate">
-                                                                {query}
-                                                            </span>
-                                                        </motion.button>
-
-                                                        {/* Literal Search Option */}
-                                                        <motion.button
-                                                            initial={{ opacity: 0, scale: 0.95 }}
-                                                            animate={{ opacity: 1, scale: 1 }}
-                                                            transition={{ duration: 0.2 }}
-                                                            className={`
-                                                            w-full flex items-center gap-3 px-2 py-1.5 rounded-lg text-left
-                                                            transition-colors duration-100
-                                                            ${selectedIndex === 1
-                                                                    ? 'bg-bg-item-active'
-                                                                    : 'hover:bg-bg-item-hover'
-                                                                }
-                                                        `}
-                                                            onClick={() => handleSelect(1)}
-                                                            onMouseEnter={() => setSelectedIndex(1)}
-                                                        >
-                                                            <div className="w-6 h-6 rounded-md bg-bg-item-surface flex items-center justify-center shrink-0">
-                                                                <Search size={12} className="text-text-secondary" />
-                                                            </div>
-                                                            <span className="text-[13px] text-text-secondary">
-                                                                Search for <span className="text-text-primary">"{query}"</span>
-                                                            </span>
-                                                        </motion.button>
-                                                    </div>
-
                                                     {/* Sessions Section */}
                                                     {sessionResults.length > 0 && (
                                                         <div className="px-3 py-1 mt-1">
@@ -627,13 +497,13 @@ const TopSearchPill: React.FC<TopSearchPillProps> = ({
                                                                         className={`
                                                                         w-full flex items-center gap-3 px-2 py-1.5 rounded-lg text-left
                                                                         transition-colors duration-100
-                                                                        ${selectedIndex === index + 2
+                                                                        ${selectedIndex === index
                                                                                 ? 'bg-bg-item-active'
                                                                                 : 'hover:bg-bg-item-hover'
                                                                             }
                                                                     `}
-                                                                        onClick={() => handleSelect(index + 2)}
-                                                                        onMouseEnter={() => setSelectedIndex(index + 2)}
+                                                                        onClick={() => handleSelect(index)}
+                                                                        onMouseEnter={() => setSelectedIndex(index)}
                                                                     >
                                                                         <div className="w-6 h-6 rounded-md bg-bg-item-surface flex items-center justify-center shrink-0">
                                                                             <FileText size={12} className="text-text-secondary" />
@@ -653,67 +523,6 @@ const TopSearchPill: React.FC<TopSearchPillProps> = ({
                                                         </div>
                                                     )}
 
-                                                    {/* Memory Section — long-term memories (Hindsight) */}
-                                                    {memoryHits.length > 0 && (
-                                                        <div className="px-3 py-1 mt-1">
-                                                            <div className="text-[10px] font-semibold text-text-tertiary uppercase tracking-wider mb-1">
-                                                                {t('Memory')}
-                                                            </div>
-
-                                                                {memoryHits.map((memory) => {
-                                                                    const linkedIndex = memory.meetingId ? linkedMemories.indexOf(memory) : -1;
-                                                                    const itemIndex = linkedIndex >= 0 ? 2 + sessionResults.length + linkedIndex : -1;
-                                                                    const when = shortDate(memory.date);
-                                                                    const subtitle = memory.meetingId
-                                                                        ? [plainMeetingTitle(memory.meetingTitle) || t('Meeting'), when].filter(Boolean).join(' · ')
-                                                                        : [t('Long-term memory'), when].filter(Boolean).join(' · ');
-                                                                    const body = (
-                                                                        <>
-                                                                            <div className="w-6 h-6 rounded-md bg-bg-item-surface flex items-center justify-center shrink-0 mt-px">
-                                                                                <Brain size={12} className="text-text-secondary" />
-                                                                            </div>
-                                                                            <div className="flex-1 min-w-0">
-                                                                                <div className="text-[13px] text-text-primary line-clamp-2">
-                                                                                    {memory.text}
-                                                                                </div>
-                                                                                <div className="text-[11px] text-text-tertiary truncate">
-                                                                                    {subtitle}
-                                                                                </div>
-                                                                            </div>
-                                                                        </>
-                                                                    );
-                                                                    const motionProps = ROW_ENTER;
-                                                                    return itemIndex >= 0 ? (
-                                                                        <motion.button
-                                                                            key={`memory:${memory.text}`}
-                                                                            {...motionProps}
-                                                                            data-memory-linked="true"
-                                                                            className={`
-                                                                            w-full flex items-start gap-3 px-2 py-1.5 rounded-lg text-left
-                                                                            transition-colors duration-100
-                                                                            ${selectedIndex === itemIndex
-                                                                                    ? 'bg-bg-item-active'
-                                                                                    : 'hover:bg-bg-item-hover'
-                                                                                }
-                                                                        `}
-                                                                            onClick={() => handleSelect(itemIndex)}
-                                                                            onMouseEnter={() => setSelectedIndex(itemIndex)}
-                                                                        >
-                                                                            {body}
-                                                                        </motion.button>
-                                                                    ) : (
-                                                                        <motion.div
-                                                                            key={`memory:${memory.text}`}
-                                                                            {...motionProps}
-                                                                            data-memory-linked="false"
-                                                                            className="w-full flex items-start gap-3 px-2 py-1.5 text-left"
-                                                                        >
-                                                                            {body}
-                                                                        </motion.div>
-                                                                    );
-                                                                })}
-                                                        </div>
-                                                    )}
                                                 </div>
                                         </ResultsPanel>
                                     )}

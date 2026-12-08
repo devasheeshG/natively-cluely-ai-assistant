@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 import { app } from 'electron';
-import { BUNDLED_LOCAL_EMBEDDING, bundledLocalEmbeddingFiles } from '../rag/bundledLocalEmbedding';
 
 export type RequiredLocalAssetKind = 'model_file' | 'package_dir' | 'worker_file' | 'native_binary';
 
@@ -20,17 +19,7 @@ export interface LocalAssetResolution {
   message: string;
 }
 
-// The preflight checks the model LocalEmbeddingProvider actually loads. Derived
-// from bundledLocalEmbedding.ts so a model swap cannot leave this list pointing
-// at files nothing opens — which would report "assets ready" for an embedder
-// that then fails to load. (Before 2026-09-22 this named MiniLM literally.)
-const [EMBED_CONFIG, EMBED_TOKENIZER, EMBED_TOKENIZER_CONFIG, EMBED_ONNX] = bundledLocalEmbeddingFiles();
-export const REQUIRED_MODEL_FILES: RequiredLocalAsset[] = [
-  { id: 'local-embedding-config', kind: 'model_file', relativePath: EMBED_CONFIG, description: `${BUNDLED_LOCAL_EMBEDDING.label} embedding config` },
-  { id: 'local-embedding-tokenizer', kind: 'model_file', relativePath: EMBED_TOKENIZER, description: `${BUNDLED_LOCAL_EMBEDDING.label} embedding tokenizer` },
-  { id: 'local-embedding-tokenizer-config', kind: 'model_file', relativePath: EMBED_TOKENIZER_CONFIG, description: `${BUNDLED_LOCAL_EMBEDDING.label} embedding tokenizer config` },
-  { id: 'local-embedding-onnx', kind: 'model_file', relativePath: EMBED_ONNX, description: `${BUNDLED_LOCAL_EMBEDDING.label} quantized ONNX model` },
-];
+export const REQUIRED_MODEL_FILES: RequiredLocalAsset[] = [];
 
 /**
  * OPTIONAL model assets (review#9, 2026-08-24): the runtime degrades gracefully

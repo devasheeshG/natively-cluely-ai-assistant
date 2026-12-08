@@ -1272,9 +1272,8 @@ test('an earlier screenshot that is not being sent is still announced, so the mo
   assert.match(prepared.userPrompt, /USER \[attached 2 screenshots: 2 not included in this request\]: Analyze this\./);
 });
 
-test('the current turn wins the payload cap, and earlier screenshots take only what is left', async (t) => {
-  const { prepareDirectAssistPrompt, DIRECT_ASSIST_MAX_DISPATCH_IMAGES } = await loadDirectAssist();
-  assert.equal(DIRECT_ASSIST_MAX_DISPATCH_IMAGES, 5);
+test('the current turn and every earlier screenshot set are sent in order', async (t) => {
+  const { prepareDirectAssistPrompt } = await loadDirectAssist();
   const shots = screenshotFixtures(t, 6);
   const [current1, current2, old1, old2, old3, old4] = shots;
 
@@ -1289,13 +1288,11 @@ test('the current turn wins the payload cap, and earlier screenshots take only w
     ],
   }));
 
-  // 5 - 2 current = 3 free slots, filled newest-first but emitted in history
-  // order so the "earlier screenshot N" numbering matches what the model reads.
   assert.deepEqual([...prepared.imagePaths], [current1, current2]);
-  assert.deepEqual([...prepared.historyImagePaths], [old2, old3, old4]);
-  assert.match(prepared.userPrompt, /USER \[attached 2 screenshots: re-sent here as earlier screenshot 1; 1 not included in this request\]: First batch\./);
-  assert.match(prepared.userPrompt, /USER \[attached 2 screenshots: re-sent here as earlier screenshot 2, 3\]: Second batch\./);
-  assert.match(prepared.userPrompt, /2 current image attachments accompanies this request\. 3 screenshots from earlier turns follow them/);
+  assert.deepEqual([...prepared.historyImagePaths], [old1, old2, old3, old4]);
+  assert.match(prepared.userPrompt, /USER \[attached 2 screenshots: re-sent here as earlier screenshot 1, 2\]: First batch\./);
+  assert.match(prepared.userPrompt, /USER \[attached 2 screenshots: re-sent here as earlier screenshot 3, 4\]: Second batch\./);
+  assert.match(prepared.userPrompt, /2 current image attachments accompanies this request\. 4 screenshots from earlier turns follow them/);
 });
 
 test('Groq reads all attachments in numbered batches before answering', async () => {
@@ -1346,7 +1343,7 @@ test('history shed for budget takes its carried screenshots with it, so no image
   assert.doesNotMatch(squeezed.userPrompt, /earlier screenshot/);
 });
 
-/** Drives the REAL streamDirectAssistFrozen boundary on a bare prototype: only
+/** Drives the public Direct Assist provider boundary on a bare prototype: only
  *  the provider call and the two policy lookups are stubbed, so the actual
  *  ordering of the image checks is what runs. Returns what the provider was
  *  handed. */
@@ -1372,9 +1369,7 @@ async function dispatchDirect(request, { deniedScopes = [], imagesAllowed = true
   self.streamWithDeepseek = (userPrompt) => record(userPrompt, []);
 
   const chunks = [];
-  for await (const chunk of LLMHelper.prototype.streamDirectAssistFrozen.call(
-    self, request, null, null, undefined,
-  )) {
+  for await (const chunk of self.streamDirectAssist(request)) {
     chunks.push(chunk);
   }
   return { ...seen, chunks };
@@ -1471,7 +1466,7 @@ test('a carried screenshot the queue has already unlinked is skipped, not fatal'
   assert.deepEqual(seen.chunks, ['ok']);
 });
 
-test('a transcribed screenshot reaches a later turn as TEXT, and its bytes are not re-sent', async (t) => {
+test('a transcribed screenshot reaches a later turn with its original bytes', async (t) => {
   const { prepareDirectAssistPrompt } = await loadDirectAssist();
   const [shot] = screenshotFixtures(t, 1);
 
@@ -1490,18 +1485,14 @@ test('a transcribed screenshot reaches a later turn as TEXT, and its bytes are n
     ],
   }));
 
-  // The transcription answers the same question for a fraction of the tokens,
-  // and unlike the image it survives a text-only model, a provider that may not
-  // receive images, and the file being unlinked. Bytes are for screens nothing
-  // has described yet.
   assert.match(prepared.userPrompt, /\[screen attached that turn\] Errors on screen:/);
   assert.match(prepared.userPrompt, /LNK2019/);
-  assert.deepEqual([...prepared.historyImagePaths], []);
+  assert.deepEqual([...prepared.historyImagePaths], [shot]);
 
   // "Transcribed below" and "not included" are different things to a reader
   // judging an answer: telling the model to disclaim a screen whose full text
   // is directly underneath is worse than saying nothing.
-  assert.match(prepared.userPrompt, /USER \[attached 1 screenshot: transcribed below\]/);
+  assert.match(prepared.userPrompt, /USER \[attached 1 screenshot: re-sent here as earlier screenshot 1; transcribed below\]/);
   assert.doesNotMatch(prepared.userPrompt, /not included in this request/);
 });
 
@@ -1519,13 +1510,12 @@ test('an undescribed screenshot still falls back to carrying its bytes', async (
     ],
   }));
 
-  // Only the one nothing has transcribed costs image tokens.
-  assert.deepEqual([...prepared.historyImagePaths], [undescribed]);
-  assert.match(prepared.userPrompt, /USER \[attached 1 screenshot: transcribed below\]: First\./);
-  assert.match(prepared.userPrompt, /USER \[attached 1 screenshot: re-sent here as earlier screenshot 1\]: Second\./);
+  assert.deepEqual([...prepared.historyImagePaths], [described, undescribed]);
+  assert.match(prepared.userPrompt, /USER \[attached 1 screenshot: re-sent here as earlier screenshot 1; transcribed below\]: First\./);
+  assert.match(prepared.userPrompt, /USER \[attached 1 screenshot: re-sent here as earlier screenshot 2\]: Second\./);
 });
 
-test('a MULTI-image turn is transcribed as one set, and none of its bytes are re-sent', async (t) => {
+test('a multi-image turn retains its original bytes alongside its description', async (t) => {
   const { prepareDirectAssistPrompt } = await loadDirectAssist();
   const shots = screenshotFixtures(t, 3);
 
@@ -1546,8 +1536,8 @@ test('a MULTI-image turn is transcribed as one set, and none of its bytes are re
     ],
   }));
 
-  assert.deepEqual([...prepared.historyImagePaths], [], 'three images of bytes replaced by one string');
-  assert.match(prepared.userPrompt, /USER \[attached 3 screenshots: transcribed below\]: Look at these\./);
+  assert.deepEqual([...prepared.historyImagePaths], shots);
+  assert.match(prepared.userPrompt, /USER \[attached 3 screenshots: re-sent here as earlier screenshot 1, 2, 3; transcribed below\]: Look at these\./);
   assert.match(prepared.userPrompt, /\[screen attached that turn\] Three terminal windows/);
 });
 
@@ -2257,4 +2247,42 @@ test('a follow-up resends all 11 images when transcription is pending or failed'
         assert.deepEqual(prepared.historyImagePaths, paths);
         assert.doesNotMatch(prepared.userPrompt, /transcribed below|contents are not available/i);
     }
+});
+
+test('25 images survive prompt preparation and the real provider handoff on a text follow-up', async (t) => {
+  const { prepareDirectAssistPrompt } = await loadDirectAssist();
+  const shots = screenshotFixtures(t, 25);
+  const prepared = prepareDirectAssistPrompt(baseInput({
+    currentRequest: 'Can you see each one?',
+    history: [
+      { role: 'user', content: 'First batch', imagePaths: shots.slice(0, 12) },
+      { role: 'assistant', content: 'Seen.' },
+      { role: 'user', content: 'Second batch', imagePaths: shots.slice(12) },
+      { role: 'assistant', content: 'Seen.' },
+    ],
+  }));
+  const result = await dispatchDirect({
+    requestId: 'follow-up-25',
+    selection: { provider: 'gemini', model: 'gemini-3.7-flash' },
+    systemPrompt: prepared.systemPrompt,
+    userPrompt: prepared.userPrompt,
+    imagePaths: prepared.imagePaths,
+    historyImagePaths: prepared.historyImagePaths,
+  });
+  assert.deepEqual(result.imagePaths, shots);
+});
+
+test('the free app cannot re-enable removed cross-session retrieval through old settings or environment flags', () => {
+  const { isIntelligenceFlagEnabled, intelligenceFlagMeta } = require(path.resolve(root, 'dist-electron/electron/intelligence/intelligenceFlags.js'));
+  for (const flag of ['hindsightMemory', 'hindsightLiveRecall', 'hindsightPostMeetingRetain', 'ragLocalRerank', 'extensionRerankers', 'okfHybridRetrieval']) {
+    const { env } = intelligenceFlagMeta(flag);
+    const previous = process.env[env];
+    try {
+      process.env[env] = '1';
+      assert.equal(isIntelligenceFlagEnabled(flag), false, flag);
+    } finally {
+      if (previous === undefined) delete process.env[env];
+      else process.env[env] = previous;
+    }
+  }
 });
