@@ -1,22 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { isChatAttachment } from './chatAttachmentMetadata';
+export { isChatAttachment } from './chatAttachmentMetadata';
 
 const OWNER = /^[a-f0-9]{64}$/;
-const ATTACHMENT = /^[a-f0-9]{32}-[a-f0-9]{64}\.(png|jpg|jpeg|webp|gif)$/;
 
 export const CHAT_IMAGE_SCHEME = 'natively-chat-image';
 export const chatAttachmentOwner = (meetingId: string) => createHash('sha256').update(meetingId).digest('hex');
-export const isChatAttachment = (value: unknown): value is string => typeof value === 'string' && ATTACHMENT.test(value);
-
 export function chatAttachmentUrl(meetingId: string, id: string): string {
     return `${CHAT_IMAGE_SCHEME}://${chatAttachmentOwner(meetingId)}/${id}`;
-}
-
-/** Capture-only rows are visible when the image never made it into a completed turn. */
-export function usageWithUnsentAttachments<T extends { type?: string; attachmentIds?: string[] }>(entries: T[]): T[] {
-    const attached = new Set(entries.filter(entry => entry?.type !== 'screenshot').flatMap(entry => entry?.attachmentIds ?? []));
-    return entries.filter(entry => entry?.type !== 'screenshot' || entry.attachmentIds?.some(id => !attached.has(id)));
 }
 
 /** The first entries represent archived originals. Legacy previews remain readable. */

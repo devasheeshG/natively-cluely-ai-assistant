@@ -1,4 +1,4 @@
-import { isChatAttachment } from '../services/meeting/chatAttachments';
+import { isChatAttachment } from '../services/meeting/chatAttachmentMetadata';
 
 /*
  * ai_interactions.metadata_json, read and written in one place.

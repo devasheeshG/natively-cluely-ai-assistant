@@ -15,7 +15,7 @@
 // Pure: no electron, no database. The same on macOS and Windows
 // (MeetingResume2026_11_02.test.mjs).
 
-import { isChatAttachment, usageWithUnsentAttachments } from './chatAttachments';
+import { isChatAttachment, usageWithUnsentAttachments } from './chatAttachmentMetadata';
 
 export type MeetingSurfaceKind = 'overlay' | 'notepad';
 
