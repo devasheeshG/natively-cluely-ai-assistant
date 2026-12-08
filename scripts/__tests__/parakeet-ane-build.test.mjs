@@ -2,7 +2,7 @@
 //
 // Fixture based with a fake toolchain and a fake git: runs on macOS and
 // Windows alike, never invokes Swift and never touches the network. The real
-// build (and the real FluidAudio fetch) is exercised by release-macos.yml's
+// build (and the real FluidAudio fetch) is exercised by release-macos.yml.disabled's
 // packaging, and the packaged result by verify-packaged-local-assets.mjs.
 
 import { test } from 'node:test';
@@ -202,9 +202,9 @@ test('--fetch-source fetches on macOS only', (t) => {
 });
 
 test('release CI fetches the source in its own step before packaging', () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'release-macos.yml'), 'utf8');
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'release-macos.yml.disabled'), 'utf8');
   const fetchStep = workflow.indexOf('node scripts/build-parakeet-ane.js --fetch-source');
-  assert.ok(fetchStep > 0, 'release-macos.yml must fetch the FluidAudio source');
+  assert.ok(fetchStep > 0, 'release-macos.yml.disabled must fetch the FluidAudio source');
   assert.ok(fetchStep < workflow.indexOf('electron-builder --mac'), 'before electron-builder runs afterPack');
 });
 

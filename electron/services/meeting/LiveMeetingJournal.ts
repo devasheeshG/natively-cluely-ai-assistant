@@ -49,6 +49,7 @@ export interface MeetingRecoveryMeta {
      * so a quit or crash keeps it; recovery hands it to the notes as Stop would.
      */
     userNotes?: string;
+    preparation?: string;
     /** The note template picked in the notepad (noteTemplates.ts), so recovery writes the notes in it. */
     noteTemplateId?: string;
     /** What the meeting was taken on (2026-11-02), so a recovered meeting keeps where its Resume lives. */
@@ -179,7 +180,7 @@ export class LiveMeetingJournal {
             return false;
         }
         // Notes typed before anyone spoke are worth keeping on their own.
-        if (snap.transcript.length === 0 && snap.usage.length === 0 && !snap.meta.userNotes?.trim()) {
+        if (snap.transcript.length === 0 && snap.usage.length === 0 && !snap.meta.userNotes?.trim() && !snap.meta.preparation?.trim()) {
             this.dirty = false;
             return false;
         }

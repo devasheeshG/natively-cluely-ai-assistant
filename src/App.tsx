@@ -1197,7 +1197,7 @@ const App: React.FC = () => {
   // Start Natively), so the session is linked to that event from the first
   // second rather than matched by time. Guarded because a click handler could
   // hand this an event object.
-  const handleStartMeeting = async (calendar?: { title: string; calendarEventId: string }) => {
+  const handleStartMeeting = async (calendar?: { title: string; calendarEventId: string }, preparation?: string) => {
     const linked = calendar && typeof calendar === 'object' && typeof calendar.calendarEventId === 'string' ? calendar : undefined;
     try {
       // The saved microphone and speaker, as Resume asks for them too
@@ -1209,6 +1209,7 @@ const App: React.FC = () => {
       const result = await window.electronAPI.startMeeting({
         audio: { inputDeviceId, outputDeviceId },
         doNotPersist: meetingRetention === 'never',
+        ...(preparation?.trim() ? { preparation } : {}),
         ...(linked ? { title: linked.title, calendarEventId: linked.calendarEventId, source: 'calendar' } : {}),
       });
       if (result.success) {
@@ -1232,6 +1233,7 @@ const App: React.FC = () => {
           setOrchestratorUserState({ permissionsNeedAttention: true, permissionsRecoveryRequested: true });
         }
       }
+      return result.success;
     } catch (err) {
       console.error("Failed to start meeting:", err);
       // Defense-in-depth: today the start-meeting IPC handler catches and
@@ -1242,6 +1244,7 @@ const App: React.FC = () => {
       if ((err as { code?: string })?.code === 'mic-permission-denied') {
         setOrchestratorUserState({ permissionsNeedAttention: true, permissionsRecoveryRequested: true });
       }
+      return false;
     }
   };
 
@@ -1487,7 +1490,7 @@ const App: React.FC = () => {
                 <div id="launcher-container" className="h-full w-full relative">
                   <Launcher
                     request={launcherRequest}
-                    onStartMeeting={handleStartMeeting}
+                    onStartMeeting={preparation => handleStartMeeting(undefined, preparation)}
                     onOpenSettings={(tab = 'general') => openSettingsExclusive(tab)}
                     onOpenProfile={() => openProfileExclusive()}
                     onOpenModes={() => openModesExclusive()}

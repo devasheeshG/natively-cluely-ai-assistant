@@ -1,3 +1,4 @@
+import { OPENAI_RESPONSE_TIERS, isOpenAiResponseTier, type OpenAiResponseTier } from '../../lib/openAiResponseTier';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { useLanguage, useT } from '../../i18n';
 import type { VisionModelState } from '../../types/electron';
@@ -2706,6 +2707,7 @@ interface CustomProvider {
     name: string;
     curlCommand: string;
     responsePath: string;
+    responseTier?: OpenAiResponseTier;
     /** Whether this provider accepts screenshots. undefined = auto-detect from the cURL template. */
     multimodal?: boolean;
 }
@@ -3518,6 +3520,10 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
     const [customCurl, setCustomCurl] = useState('');
     const [customResponsePath, setCustomResponsePath] = useState('');
     // 'auto' = detect vision support from the template; 'on'/'off' = explicit override.
+    const [openAiTier, setOpenAiTier] = useState<OpenAiResponseTier>('auto');
+    const [tierSaveError, setTierSaveError] = useState(false);
+    const [tierSaving, setTierSaving] = useState(false);
+    const [customTier, setCustomTier] = useState<OpenAiResponseTier | ''>('');
     const [customVision, setCustomVision] = useState<'auto' | 'on' | 'off'>('auto');
     const [curlError, setCurlError] = useState<string | null>(null);
 
@@ -3938,6 +3944,8 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                 if (fastMode) setFastResponseMode(fastMode.enabled);
 
                 // @ts-ignore
+                const tier = await window.electronAPI?.getOpenAiResponseTier?.().catch(() => undefined);
+                if (isOpenAiResponseTier(tier)) setOpenAiTier(tier);
                 const custom = await window.electronAPI?.getCustomProviders();
                 if (custom) {
                     setCustomProviders(custom);
@@ -5234,6 +5242,7 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
         setCustomName(provider.name);
         setCustomCurl(provider.curlCommand);
         setCustomResponsePath(provider.responsePath || '');
+        setCustomTier(provider.responseTier ?? '');
         setCustomVision(provider.multimodal === true ? 'on' : provider.multimodal === false ? 'off' : 'auto');
         setIsEditingCustom(true);
         setCurlError(null);
@@ -5244,6 +5253,7 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
         setCustomName('');
         setCustomCurl('');
         setCustomResponsePath('');
+        setCustomTier('');
         setCustomVision('auto');
         setIsEditingCustom(true);
         setCurlError(null);
@@ -5267,6 +5277,7 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
             name: customName,
             curlCommand: customCurl,
             responsePath: customResponsePath,
+            ...(customTier ? { responseTier: customTier } : {}),
             // 'auto' → omit the flag so the backend auto-detects from the template.
             ...(customVision === 'on' ? { multimodal: true } : customVision === 'off' ? { multimodal: false } : {}),
         };
@@ -5771,7 +5782,27 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                                 savingStatus={!!savingStatus[id]}
                                 savedStatus={!!savedStatus[id]}
                                 onPreferredModelChange={(model) => setPreferredModels(prev => ({ ...prev, [id]: model }))}
-                                extraControls={id !== 'fluxion' || !hasStoredKey.fluxion ? undefined : (
+                                extraControls={id === 'openai' ? (
+                                    <div className="aip-provider-row flex flex-wrap items-center gap-2">
+                                        <span className="aip-label">{t('Response tier')}</span>
+                                        <AipSelect
+                                            value={openAiTier}
+                                            label={t('OpenAI response tier')}
+                                            options={OPENAI_RESPONSE_TIERS.map(tier => ({ ...tier, name: t(tier.name) }))}
+                                            onChange={async value => {
+                                                if (!isOpenAiResponseTier(value) || tierSaving) return;
+                                                setTierSaving(true);
+                                                setTierSaveError(false);
+                                                try {
+                                                    if (!await window.electronAPI.setOpenAiResponseTier(value)) throw new Error('Save failed');
+                                                    setOpenAiTier(value);
+                                                } catch { setTierSaveError(true); }
+                                                finally { setTierSaving(false); }
+                                            }}
+                                        />
+                                        {tierSaveError && <span role="status" className="text-xs aip-muted">{t('Could not save response tier.')}</span>}
+                                    </div>
+                                ) : id !== 'fluxion' || !hasStoredKey.fluxion ? undefined : (
                                     /* One muted line, not a label + two buttons + a hint.
                                        The protocol is DETECTED from the key's group on save
                                        (see detectFluxionProtocol), so there is nothing here
@@ -6763,6 +6794,17 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                                 </p>
                             </div>
 
+                            {/(?:\/chat\/completions|\/responses)(?:[?\/\s'"]|$)/.test(customCurl) && (
+                                <div>
+                                    <label className="block aip-label mb-1">{t('Response tier')}</label>
+                                    <AipSelect
+                                        value={customTier}
+                                        label={t('Response tier for this provider')}
+                                        options={[{ id: '', name: t('Use request template') }, ...OPENAI_RESPONSE_TIERS.map(tier => ({ ...tier, name: t(tier.name) }))]}
+                                        onChange={value => setCustomTier(isOpenAiResponseTier(value) ? value : '')}
+                                    />
+                                </div>
+                            )}
                             <div className="aip-well mt-4">
                                 <div className="px-4 py-3 flex items-center justify-between border-b" style={{ borderColor: 'var(--aip-divider)' }}>
                                     <h5 className="block aip-label">

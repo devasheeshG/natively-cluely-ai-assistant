@@ -229,6 +229,7 @@ export function recordAnswerSummary(
     aside?: boolean;
     /** What the turn's screen text was read from, as screenSourceKey names it. */
     screenSource?: string;
+    imagePaths?: readonly string[];
   },
 ): HistoryTurn | null {
   const s = store();
@@ -261,7 +262,7 @@ export function recordAnswerSummary(
   const turnQuestion = question?.trim() || cur.previousQuestion || '';
   const text = String(answerText ?? '');
   const before = cur.turns ?? [];
-  const turns = appendTurn(before, turnQuestion, text, screenContext, opts?.from, opts?.screenSource);
+  const turns = appendTurn(before, turnQuestion, text, screenContext, opts?.from, opts?.screenSource, opts?.imagePaths);
   s.set(sessionId, {
     ...cur,
     previousAnswerSummary: opts?.aside ? cur.previousAnswerSummary : text.slice(0, MAX_SUMMARY_CHARS) || undefined,

@@ -182,7 +182,8 @@ export function imageMimeTypeFromPath(filePath: string): string {
 export function injectImageIntoMessages(
     body: any,
     base64Image: string,
-    imagePath: string
+    imagePath: string,
+    appendDistinct = false,
 ): any {
     if (!base64Image || !Array.isArray(body?.messages)) return body;
 
@@ -205,7 +206,7 @@ export function injectImageIntoMessages(
     if (Array.isArray(lastUser.content)) {
         // Already a multimodal array — append image_url only if absent
         const alreadyHasImage = lastUser.content.some(
-            (part: any) => part?.type === "image_url"
+            (part: any) => part?.type === "image_url" && (!appendDistinct || part.image_url?.url === imageUrl)
         );
         if (alreadyHasImage) return body;
         messages[lastUserIdx] = {

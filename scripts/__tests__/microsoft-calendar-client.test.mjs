@@ -49,6 +49,6 @@ test('build-electron defines exactly the expressions microsoftGraph.ts reads', (
 });
 
 test('the macOS release workflow passes the ID as a repository variable, not a secret', () => {
-    const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/release-macos.yml'), 'utf8');
+    const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/release-macos.yml.disabled'), 'utf8');
     assert.match(workflow, /MICROSOFT_CALENDAR_CLIENT_ID: \$\{\{ vars\.MICROSOFT_CALENDAR_CLIENT_ID \}\}/);
 });

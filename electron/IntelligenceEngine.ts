@@ -2331,6 +2331,7 @@ export class IntelligenceEngine extends EventEmitter {
                     ...(from === 'meeting' ? { from: 'meeting' as const } : {}),
                     ...(extra.aside ? { aside: true } : {}),
                     ...(screenSource ? { screenSource } : {}),
+                    imagePaths: shots,
                 },
             );
             // A DEDICATED transcription, not the answering call's output. The

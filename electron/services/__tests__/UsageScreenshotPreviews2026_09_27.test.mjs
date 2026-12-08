@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dist = (p) => pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/', p)).href;
 
-const { makeUsagePreviews, USAGE_PREVIEW_MAX_EDGE, USAGE_PREVIEW_MAX_IMAGES } = await import(dist('services/meeting/usagePreviews.js'));
+const { makeUsagePreviews, USAGE_PREVIEW_MAX_EDGE } = await import(dist('services/meeting/usagePreviews.js'));
 const { encodeUsageMetadata, decodeUsageMetadata } = await import(dist('db/usageMetadata.js'));
 const { SessionTracker } = await import(dist('SessionTracker.js'));
 const { default: sharp } = await import('sharp');
@@ -44,12 +44,12 @@ describe('makeUsagePreviews', () => {
         assert.deepEqual([meta.width, meta.height], [400, 300]);
     });
 
-    test('files already deleted are skipped; duplicates count once; at most the cap', async () => {
+    test('files already deleted are skipped; duplicates count once; all valid files are kept', async () => {
         const a = await screenshot('a.png', 300, 200);
         const b = await screenshot('b.png', 300, 200);
         assert.equal((await makeUsagePreviews([a, path.join(dir, 'gone.png'), a, b])).length, 2);
-        const many = await Promise.all(Array.from({ length: USAGE_PREVIEW_MAX_IMAGES + 2 }, (_, i) => screenshot(`m${i}.png`, 120, 80)));
-        assert.equal((await makeUsagePreviews(many)).length, USAGE_PREVIEW_MAX_IMAGES);
+        const many = await Promise.all(Array.from({ length: 22 }, (_, i) => screenshot(`m${i}.png`, 120, 80)));
+        assert.equal((await makeUsagePreviews(many)).length, 22);
         assert.deepEqual(await makeUsagePreviews(undefined), []);
         assert.deepEqual(await makeUsagePreviews([]), []);
     });

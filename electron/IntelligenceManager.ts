@@ -477,6 +477,12 @@ export class IntelligenceManager extends EventEmitter {
     }
 
     /** The saved meeting the running session continues, or null. */
+    invalidateMeetingWriters(ids?: readonly string[]): void {
+        this.persistence.invalidateMeetingWriters(ids);
+    }
+
+    get liveMeetingId(): string | null { return this.persistence.liveMeetingId; }
+
     get resumedMeetingId(): string | null {
         return this.persistence.resumedMeetingId;
     }

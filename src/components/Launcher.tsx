@@ -1,3 +1,4 @@
+import MeetingPreparationEditor from './meeting/MeetingPreparationEditor';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useT } from '../i18n';
 import { ToggleLeft, ToggleRight, Search, Calendar, Globe, Clock, ChevronRight, LayoutGrid, RefreshCw, Eye, EyeOff, Ghost, MonitorOff, Plus, Mail, Link as LinkIcon, ChevronDown, Bell, DownloadCloud, CheckCircle, AlertCircle, User, Sparkles, ArrowUpRight } from 'lucide-react';
@@ -66,7 +67,7 @@ export type LauncherRequest =
 
 interface LauncherProps {
     request?: LauncherRequest | null;
-    onStartMeeting: () => void;
+    onStartMeeting: (preparation?: string) => Promise<boolean>;
     onOpenSettings: (tab?: string) => void;
     onOpenProfile?: () => void;
     onOpenModes?: () => void;
@@ -102,6 +103,7 @@ const formatTime = (dateStr: string) => {
 };
 
 const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSettings, onOpenProfile, onOpenModes, onPageChange, ollamaPullStatus = 'idle', ollamaPullPercent = 0, ollamaPullMessage = '' }) => {
+    const [nextCallPreparation, setNextCallPreparation] = useState('');
     const t = useT();
     const [meetings, setMeetings] = useState<Meeting[]>([]);
     // The review card waits for a few real meetings (stageCatalog's
@@ -1147,7 +1149,9 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
                                                     analytics.trackCommandExecuted('resume_meeting_from_launcher');
                                                 } else {
                                                     emitOrchestratorEvent({ type: 'turn:done', surface: 'meeting' });
-                                                    onStartMeeting();
+                                                    void onStartMeeting(nextCallPreparation).then(started => {
+                                                        if (started) setNextCallPreparation(value => value === nextCallPreparation ? '' : value);
+                                                    });
                                                     analytics.trackCommandExecuted('start_natively_cta');
                                                 }
                                             }}
@@ -1234,6 +1238,7 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
                                         </button>
                                     </div>
 
+                                    <MeetingPreparationEditor value={nextCallPreparation} onChange={setNextCallPreparation} />
                                     {/* 2. Hero Section Cards */}
                                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3 h-[198px]">
                                         {/* Default Intro — natively support & upcoming features.

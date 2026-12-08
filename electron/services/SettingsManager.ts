@@ -48,6 +48,7 @@ export interface AppSettings {
     // capture, no STT, no meeting record) via the toggle-visibility hotkey
     // while idle. Off by default — the hotkey's existing behavior is unchanged
     // until the user opts in from Settings > General.
+    openaiResponseTier?: import('../../src/lib/openAiResponseTier').OpenAiResponseTier;
     ambientChatEnabled?: boolean;
     /** Ambient AI Chat was turned off once for installs upgraded from an older
      *  build (turnAmbientChatOffOnce); set once, after which the user's own

@@ -1,3 +1,5 @@
+import { meetingPreparationEvidence } from '../src/lib/meetingPreparation';
+import { applyOpenAiResponseTier, isOpenAiResponseTier } from '../src/lib/openAiResponseTier';
 import { nativelyApiBase } from './services/nativelyApiBase'
 import { GoogleGenAI, ThinkingLevel } from "@google/genai"
 import Groq from "groq-sdk"
@@ -736,6 +738,16 @@ export function carriedDiagramContract(replaced: string | null | undefined): str
 }
 
 export class LLMHelper {
+  private meetingPreparation = '';
+
+  public setMeetingPreparation(text: string): void {
+    this.meetingPreparation = text;
+  }
+
+  public getMeetingPreparation(): string {
+    return this.meetingPreparation;
+  }
+
   // ── Provider clients ────────────────────────────────────────────────────
   //
   // Each client is stored in a `_`-prefixed field and read through a getter
@@ -2843,6 +2855,7 @@ export class LLMHelper {
           '',
           imagePath,
           this.customProvider.responsePath,
+          this.customProvider.id,
         );
       }
       default:
@@ -5853,7 +5866,8 @@ let isMultimodal = !!(imagePaths?.length);
           message,
           shouldOmitContext ? "" : context || "",
           cloudImagePaths?.[0],
-          this.customProvider.responsePath
+          this.customProvider.responsePath,
+          this.customProvider.id,
         );
         return this.processResponse(response);
       }
@@ -7234,7 +7248,8 @@ let isMultimodal = !!(imagePaths?.length);
           message,
           '',
           undefined,
-          this.customProvider!.responsePath
+          this.customProvider!.responsePath,
+          this.customProvider!.id,
         )
       });
     } else if (this.activeCurlProvider && !customProvidersOff) {
@@ -7741,6 +7756,40 @@ let isMultimodal = !!(imagePaths?.length);
    * Non-streaming OpenAI generation with proper system/user separation.
    * PREFIX CACHING: see streamWithOpenai for the caching contract.
    */
+  private openAiResponseTierParam() {
+    try {
+      const { SettingsManager } = require('./services/SettingsManager') as typeof import('./services/SettingsManager');
+      const tier = SettingsManager.getInstance().get('openaiResponseTier');
+      return isOpenAiResponseTier(tier) ? { service_tier: tier } : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private async appendCustomImages(body: unknown, images: readonly string[]): Promise<unknown> {
+    let result = body;
+    for (const file of images) {
+      const base64 = (await fs.promises.readFile(file)).toString('base64');
+      const next = injectImageIntoMessages(result, base64, file, true);
+      if (next === result && !Array.isArray((result as { messages?: unknown })?.messages)) {
+        throw new DirectAssistError('INVALID_ATTACHMENT', 'This custom provider template does not accept multiple images.');
+      }
+      result = next;
+    }
+    return result;
+  }
+
+  private currentCustomResponseTier(id: string | undefined, fallback?: unknown): unknown {
+    if (!id) return fallback;
+    try {
+      const { CredentialsManager } = require('./services/CredentialsManager') as typeof import('./services/CredentialsManager');
+      const saved = CredentialsManager.getInstance().getAllCustomProviders().find(provider => provider.id === id);
+      return saved ? saved.responseTier : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
   private async generateWithOpenai(userMessage: string, systemPrompt?: string, imagePaths?: string[], modelId?: string, circuitKey?: string): Promise<string> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.openaiClient) throw new Error("OpenAI client not initialized");
@@ -7775,6 +7824,7 @@ let isMultimodal = !!(imagePaths?.length);
       messages,
       // OPENAI_NO_SAMPLING_PARAMS — do NOT add temperature/seed/top_p here (gpt-5/o-series 400 on them).
       max_completion_tokens: model.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(model) : getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
+      ...this.openAiResponseTierParam(),
       ...openaiReasoningParam(model), // minimal reasoning for gpt-5/o-series (fast TTFT)
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     };
@@ -9147,7 +9197,7 @@ let isMultimodal = !!(imagePaths?.length);
     if (!this.activeCurlProvider) throw new Error("No cURL provider active");
     this.assertOutboundScopes('custom_curl', userMessage, imagePath ? [imagePath] : undefined);
 
-    const { curlCommand, responsePath } = this.activeCurlProvider;
+    const { id, curlCommand, responsePath, responseTier } = this.activeCurlProvider;
 
     // 1. Parse cURL to config object
     // @ts-ignore
@@ -9202,7 +9252,7 @@ let isMultimodal = !!(imagePaths?.length);
     // needs, while the URL is percent-encoded and header values have control
     // characters stripped. See applyCurlVariables.
     const { url, headers, data: _sub } = applyCurlVariables(curlConfig, variables);
-    let data = _sub;
+    let data = applyOpenAiResponseTier(_sub, url, this.currentCustomResponseTier(id, responseTier));
 
     // 4a. Auto-upgrade last user message to multimodal content array when an image is present.
     //     imageTypePath — not imagePath — so the declared mime matches the bytes.
@@ -9373,6 +9423,7 @@ let isMultimodal = !!(imagePaths?.length);
     context: string,
     imagePath?: string,
     responsePath?: string,
+    providerId?: string,
   ): Promise<string> {
     this.assertOutboundScopes('custom_provider', combinedMessage, imagePath ? [imagePath] : undefined);
 
@@ -9436,7 +9487,7 @@ let isMultimodal = !!(imagePaths?.length);
     // needs, while the URL is percent-encoded and header values have control
     // characters stripped. See applyCurlVariables.
     const { url, headers, data: _sub } = applyCurlVariables(requestConfig, variables);
-    let body = _sub;
+    let body = applyOpenAiResponseTier(_sub, url, this.currentCustomResponseTier(providerId));
 
     // 4a. Auto-upgrade last user message to multimodal content array when an image
     //     is present and the body follows the OpenAI messages format.
@@ -9956,7 +10007,8 @@ let isMultimodal = !!(imagePaths?.length);
             userPrompt,
             "",
             imagePaths[0],
-            this.customProvider!.responsePath
+            this.customProvider!.responsePath,
+            this.customProvider!.id,
           )
         });
       } else {
@@ -9969,7 +10021,8 @@ let isMultimodal = !!(imagePaths?.length);
             userPrompt,
             "",
             undefined,
-            this.customProvider!.responsePath
+            this.customProvider!.responsePath,
+            this.customProvider!.id,
           )
         });
       }
@@ -12550,6 +12603,14 @@ let isMultimodal = !!(imagePaths?.length);
       }
     }
 
+    if (!contextOsGoverningBlock && !forceDocumentGrounding && routeOptions?.meetingPreparation &&
+        this.getProviderScopePolicy()?.reference_files !== false) {
+      const preparation = meetingPreparationEvidence(routeOptions.meetingPreparation);
+      userContent = `${preparation}\n\n${userContent}`;
+      // Local adapters using the legacy context argument need the same brief.
+      combinedContext = [preparation, combinedContext].filter(Boolean).join('\n\n');
+    }
+
     // Some legacy transports construct their request from `message`/`context`
     // rather than `userContent`. Once a typed pack governs, normalize all
     // transports to the same sole factual payload so Ollama/custom providers
@@ -12953,7 +13014,8 @@ let isMultimodal = !!(imagePaths?.length);
         message,
         context || "",
         imagePaths?.[0],
-        this.activeCurlProvider.responsePath
+        this.activeCurlProvider.responsePath,
+        this.activeCurlProvider.id,
       );
       yield response;
       return;
@@ -14168,6 +14230,7 @@ let isMultimodal = !!(imagePaths?.length);
       // reasoning models (incl. default gpt-5.4) 400 on non-default sampling; use API default
       // for ALL OpenAI models. Steer via reasoning_effort only. Guarded by OpenAiNoSamplingParams.test.mjs.
       max_completion_tokens: model.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(model) : getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
+      ...this.openAiResponseTierParam(),
       ...openaiReasoningParam(model), // minimal reasoning for gpt-5/o-series (fast TTFT)
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     };
@@ -14494,6 +14557,7 @@ let isMultimodal = !!(imagePaths?.length);
       stream: true,
       // OPENAI_NO_SAMPLING_PARAMS — do NOT add temperature/seed/top_p here (gpt-5/o-series 400 on them).
       max_completion_tokens: model.toLowerCase().includes('claude') ? this.getClaudeMaxOutput(model) : getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS),
+      ...this.openAiResponseTierParam(),
       ...openaiReasoningParam(model), // minimal reasoning for gpt-5/o-series (fast TTFT)
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     }, { signal: abortSignal });
@@ -15046,8 +15110,10 @@ let isMultimodal = !!(imagePaths?.length);
     // substituted value rewrites the request shape) and strips control
     // characters from header values.
     const { url, headers, data: substituted } = applyCurlVariables(curlConfig, variables);
-    let data = substituted;
+    let data = applyOpenAiResponseTier(substituted, url, this.currentCustomResponseTier(provider.id, provider.responseTier));
     if (base64Image && imagePath) data = injectImageIntoMessages(data, base64Image, imagePath);
+
+    data = await this.appendCustomImages(data, imagePaths.slice(1));
 
     // The metadata-host guard, NOT validateUrlForSsrf — the same policy the
     // other two custom-provider transports use.
@@ -15190,7 +15256,7 @@ let isMultimodal = !!(imagePaths?.length);
     // needs, while the URL is percent-encoded and header values have control
     // characters stripped. See applyCurlVariables.
     const { url, headers, data: _sub } = applyCurlVariables(requestConfig, variables);
-    let body = _sub;
+    let body = applyOpenAiResponseTier(_sub, url, this.currentCustomResponseTier(selectedCustomProvider.id, selectedCustomProvider.responseTier));
 
     // Auto-upgrade last user message to multimodal content array when an image is present.
     // No-op for non-OpenAI formats and templates already containing a proper image_url part.
@@ -15198,6 +15264,8 @@ let isMultimodal = !!(imagePaths?.length);
     if (base64Image && preparedImagePath) {
       body = injectImageIntoMessages(body, base64Image, preparedImagePath);
     }
+
+    body = await this.appendCustomImages(body, imagePaths?.slice(1) ?? []);
 
     // ONE check, not two. An earlier resolution of this merge ran
     // validateUrlForSsrf here as well, on the stated reasoning that it "rejects
@@ -16722,16 +16790,6 @@ let isMultimodal = !!(imagePaths?.length);
         );
       }
     }
-    if (provider === 'custom' || provider === 'curl') {
-      if (imagePaths.length > 1) {
-        throw new DirectAssistError(
-          'INVALID_ATTACHMENT',
-          'The selected custom provider accepts at most one image per request.',
-        );
-      }
-      carriedImagePaths = carriedImagePaths.slice(0, Math.max(0, 1 - imagePaths.length));
-    }
-
     // Direct Assist bypasses the legacy context assembler, so enforce the
     // existing provider-data-scope policy here before the sole dispatch. The
     // request builder emits the same recognized scope tags as legacy/V3.

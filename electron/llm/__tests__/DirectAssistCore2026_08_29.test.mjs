@@ -2244,3 +2244,17 @@ test('a denied screenshots scope drops carried images instead of failing the tur
   assert.deepEqual(seen.imagePaths, [], 'the carried image must be dropped, not sent');
   assert.deepEqual(seen.chunks, ['ok'], 'and the turn must still answer — drop, never fail');
 });
+
+test('a follow-up resends all 11 images when transcription is pending or failed', async (t) => {
+    const { prepareDirectAssistPrompt } = await loadDirectAssist();
+    const { SCREEN_BEING_READ, SCREEN_NOT_TRANSCRIBED } = require(path.resolve(root, 'dist-electron/electron/services/screen/screenDescription.js'));
+    const paths = screenshotFixtures(t, 11);
+    for (const pending of [SCREEN_BEING_READ, SCREEN_NOT_TRANSCRIBED]) {
+        const prepared = prepareDirectAssistPrompt(baseInput({
+            currentRequest: 'Read the source code from the screenshots again.',
+            history: [{ role: 'user', content: 'Here is the code', imagePaths: paths, imageCount: 11, imageDescription: pending }],
+        }));
+        assert.deepEqual(prepared.historyImagePaths, paths);
+        assert.doesNotMatch(prepared.userPrompt, /transcribed below|contents are not available/i);
+    }
+});

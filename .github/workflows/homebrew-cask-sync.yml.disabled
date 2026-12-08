@@ -1,3 +1,4 @@
+# Disabled in the unsigned free fork. GitHub Actions ignores this file.
 name: Homebrew cask sync
 
 # Re-renders packaging/homebrew/Casks/natively.rb from a published release and

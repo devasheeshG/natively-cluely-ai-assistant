@@ -3,7 +3,7 @@ name: Build free macOS DMG
 on:
   push:
     branches:
-      - fix/ambient-chat-runtime-toggle
+      - main
   workflow_dispatch:
 
 permissions:
@@ -22,7 +22,7 @@ jobs:
       - run: npm run typecheck:electron
       - run: npm run typecheck:ts7
       - run: npm run build:electron:core-smoke
-      - run: node --test electron/audio/__tests__/AmbientChatRuntimeToggle2026_12_06.test.mjs electron/audio/__tests__/ReconfigureUsesMeetingDevices2026_10_23.test.mjs src/lib/__tests__/resumedChat2026_11_03.test.mjs src/lib/__tests__/attachmentTray2026_10_24.test.mjs
+      - run: node --experimental-strip-types --test src/lib/__tests__/meetingPreparationAndTier.test.mjs electron/audio/__tests__/AmbientChatRuntimeToggle2026_12_06.test.mjs electron/audio/__tests__/ReconfigureUsesMeetingDevices2026_10_23.test.mjs src/lib/__tests__/resumedChat2026_11_03.test.mjs src/lib/__tests__/attachmentTray2026_10_24.test.mjs
 
   build-free-dmg:
     runs-on: macos-26
@@ -51,12 +51,15 @@ jobs:
       - name: Check Electron and feature tests
         run: |
           npm run typecheck:electron
-          node --test electron/audio/__tests__/AmbientChatRuntimeToggle2026_12_06.test.mjs electron/audio/__tests__/ReconfigureUsesMeetingDevices2026_10_23.test.mjs src/lib/__tests__/resumedChat2026_11_03.test.mjs src/lib/__tests__/attachmentTray2026_10_24.test.mjs
+          node --experimental-strip-types --test src/lib/__tests__/meetingPreparationAndTier.test.mjs electron/audio/__tests__/AmbientChatRuntimeToggle2026_12_06.test.mjs electron/audio/__tests__/ReconfigureUsesMeetingDevices2026_10_23.test.mjs src/lib/__tests__/resumedChat2026_11_03.test.mjs src/lib/__tests__/attachmentTray2026_10_24.test.mjs
 
       - name: Build free Electron bundle
         env:
           NATIVELY_CORE_SMOKE: '1'
         run: npm run build:electron
+
+      - name: Test history, screenshot storage and provider dispatch
+        run: node scripts/run-with-env.mjs --set ELECTRON_RUN_AS_NODE=1 -- electron --test electron/services/__tests__/MeetingResume2026_11_02.test.mjs electron/services/__tests__/LiveMeetingDurability2026_10_15.test.mjs electron/llm/__tests__/DirectAssistCore2026_08_29.test.mjs electron/services/__tests__/PhoneMirrorClientTemplate2026_09_26.test.mjs electron/llm/__tests__/OpenAiNoSamplingParams.test.mjs
 
       - name: Build native module
         run: npm run build:native

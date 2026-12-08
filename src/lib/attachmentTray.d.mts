@@ -1,5 +1,3 @@
-export declare const MAX_ATTACHMENTS: number;
-
 export declare function addAttachment<T extends { path: string; formulaCapture?: string }>(
   tray: T[],
   item: T,

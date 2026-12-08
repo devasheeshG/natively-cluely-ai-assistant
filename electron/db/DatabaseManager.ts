@@ -6,6 +6,8 @@ import { app } from 'electron';
 import fs from 'fs';
 import * as sqliteVec from 'sqlite-vec';
 import { buildLegacySpaceCaseSql } from '../rag/embeddingSpace';
+import { ChatAttachmentStore } from '../services/meeting/chatAttachments';
+import { meetingPreparationText } from '../../src/lib/meetingPreparation';
 import { decodeUsageMetadata, encodeUsageMetadata } from './usageMetadata';
 import { encodeSavedOrigin, decodeSavedOrigin } from '../intelligence/savedTranscriptOrigin';
 import { parseVecTableName, readPendingVecRebuilds, writePendingVecRebuilds, type PendingVecRebuild } from './vecRebuildPending';
@@ -72,6 +74,7 @@ export interface Meeting {
         items?: string[];
         /** JPEG data-URL previews of the screenshots the answer used (usagePreviews.ts). */
         images?: string[];
+        attachmentIds?: string[];
         source?: string;
         synthetic?: boolean;
         screenContext?: string;
@@ -101,6 +104,8 @@ export interface Meeting {
      * words with it. saveMeeting writes it only when given.
      */
     userNotes?: string | null;
+    preparation?: string;
+    postCallChat?: Array<{ id: string; role: 'user' | 'assistant'; content: string }>;
     /**
      * What the meeting was taken on (2026-11-02): the overlay or the notepad
      * (utils/meetingSurface.ts). Decides where its Resume button lives
@@ -3797,6 +3802,7 @@ export class DatabaseManager {
         }
         // Same reasoning: written only when the save carries it, so the final
         // save after the notes (which does not) keeps what Stop wrote.
+        if (typeof meeting.preparation === 'string') this.setMeetingPreparation(meeting.id, meeting.preparation);
         if (typeof meeting.userNotes === 'string') this.setMeetingUserNotes(meeting.id, meeting.userNotes);
         if (meeting.surface === 'overlay' || meeting.surface === 'notepad') this.setMeetingSurface(meeting.id, meeting.surface);
     }
@@ -3836,10 +3842,20 @@ export class DatabaseManager {
      */
     private ensureMeetingNotesSchema(): void {
         if (!this.db) return;
+        try { this.db.exec('ALTER TABLE meetings ADD COLUMN preparation TEXT'); } catch { /* Column already exists */ }
         try { this.db.exec('ALTER TABLE meetings ADD COLUMN user_notes TEXT'); } catch (e) { /* Column already exists */ }
         try { this.db.exec('ALTER TABLE meetings ADD COLUMN meeting_surface TEXT'); } catch (e) { /* Column already exists */ }
         try {
             this.db.exec(`
+                CREATE TABLE IF NOT EXISTS meeting_chat_messages (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+                    message_id TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                    content TEXT NOT NULL,
+                    UNIQUE(meeting_id, message_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_meeting_chat_messages ON meeting_chat_messages(meeting_id, sequence);
                 CREATE TABLE IF NOT EXISTS meeting_notes_versions (
                     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
                     meeting_id            TEXT NOT NULL,
@@ -3929,6 +3945,29 @@ export class DatabaseManager {
         } catch {
             return [];
         }
+    }
+
+    public putMeetingChatMessage(id: string, message: { id: string; role: 'user' | 'assistant'; content: string }): boolean {
+        if (!this.db) return false;
+        return this.db.prepare(`
+            INSERT INTO meeting_chat_messages (meeting_id, message_id, role, content)
+            SELECT id, ?, ?, ? FROM meetings WHERE id = ?
+            ON CONFLICT(meeting_id, message_id) DO UPDATE SET content = excluded.content
+        `).run(message.id, message.role, message.content, id).changes > 0;
+    }
+
+    private getMeetingChatMessages(id: string): Meeting['postCallChat'] {
+        if (!this.db) return [];
+        try {
+            return this.db.prepare('SELECT message_id AS id, role, content FROM meeting_chat_messages WHERE meeting_id = ? ORDER BY sequence').all(id) as Meeting['postCallChat'];
+        } catch {
+            return [];
+        }
+    }
+
+    public setMeetingPreparation(id: string, text: string): boolean {
+        if (!this.db) return false;
+        return this.db.prepare('UPDATE meetings SET preparation = ? WHERE id = ?').run(meetingPreparationText(text) || null, id).changes > 0;
     }
 
     public setMeetingUserNotes(id: string, text: string | null): boolean {
@@ -4763,7 +4802,7 @@ export class DatabaseManager {
         const transcriptRows = transcriptStmt.all(id) as any[];
 
         // Get Usage
-        const usageStmt = this.db.prepare('SELECT * FROM ai_interactions WHERE meeting_id = ? ORDER BY timestamp ASC');
+        const usageStmt = this.db.prepare('SELECT * FROM ai_interactions WHERE meeting_id = ? ORDER BY timestamp ASC, id ASC');
         const usageRows = usageStmt.all(id) as any[];
 
         // Reconstruct
@@ -4809,9 +4848,18 @@ export class DatabaseManager {
             isProcessed: meetingRow.is_processed === 1,
             transcript: transcript,
             usage: usage,
+            postCallChat: this.getMeetingChatMessages(id),
+            ...(typeof meetingRow.preparation === 'string' ? { preparation: meetingRow.preparation } : {}),
             ...(typeof meetingRow.user_notes === 'string' && meetingRow.user_notes ? { userNotes: meetingRow.user_notes } : {}),
             ...(meetingRow.meeting_surface === 'notepad' || meetingRow.meeting_surface === 'overlay' ? { surface: meetingRow.meeting_surface } : {}),
         };
+    }
+
+    /** IDs that still own screenshot files, including recoverable live meetings. */
+    public getChatAttachmentOwners(): string[] | null {
+        if (!this.db) return null;
+        const rows = this.db.prepare('SELECT id FROM meetings UNION SELECT id FROM live_meeting_journal').all() as Array<{ id: string }>;
+        return rows.map(({ id }) => id);
     }
 
     public deleteMeeting(id: string): boolean {
@@ -4841,6 +4889,10 @@ export class DatabaseManager {
                 return this.db!.prepare('DELETE FROM meetings WHERE id = ?').run(meetingId);
             });
             const info = runObservedMeetingDelete({ ids: [id] }, () => removeMeeting(id), (result) => result.changes > 0);
+            if (info.changes > 0) {
+                try { new ChatAttachmentStore(app.getPath('userData')).delete(id); }
+                catch (error) { console.warn('[DatabaseManager] Screenshot cleanup will retry on startup:', (error as Error).message); }
+            }
             console.log(`[DatabaseManager] Deleted meeting ${id}. Changes: ${info.changes}`);
             return info.changes > 0;
         } catch (error) {
@@ -4978,6 +5030,8 @@ export class DatabaseManager {
                 }
             });
             runObservedMeetingDelete('all', () => wipe(), () => true);
+            try { new ChatAttachmentStore(app.getPath('userData')).sweepOrphans([]); }
+            catch (error) { console.warn('[DatabaseManager] Screenshot cleanup will retry on startup:', (error as Error).message); }
 
             console.log('[DatabaseManager] All data cleared from database.');
             return true;

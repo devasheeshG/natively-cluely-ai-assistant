@@ -1,7 +1,5 @@
 // The overlay's attached images (screenshots, phone images, and the formula
-// images a page capture brings, #645), kept to what one answer request takes.
-
-export const MAX_ATTACHMENTS = 20;
+// images a page capture brings).
 
 /**
  * `tray` with `item` added. A capture's formula images replace any earlier
@@ -15,7 +13,7 @@ export const MAX_ATTACHMENTS = 20;
  * @param {number} [max]
  * @returns {T[]}
  */
-export function addAttachment(tray, item, max = MAX_ATTACHMENTS) {
+export function addAttachment(tray, item, max = Infinity) {
   if (tray.some((s) => s.path === item.path)) return tray;
   const kept = item.formulaCapture
     ? tray.filter((s) => !s.formulaCapture || s.formulaCapture === item.formulaCapture)

@@ -5,7 +5,9 @@ import os from 'os';
 import QRCode from 'qrcode';
 import { URL } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
-import { MAX_ATTACHMENTS } from '../../src/lib/attachmentTray.mjs';
+import { createReadStream } from 'node:fs';
+import path from 'node:path';
+import { CHAT_IMAGE_SCHEME, ChatAttachmentStore, chatAttachmentOwner, isChatAttachment } from './meeting/chatAttachments';
 import { SettingsManager } from './SettingsManager';
 import { CredentialsManager } from './CredentialsManager';
 import { PHONE_MIRROR_HTML } from './phoneMirrorClient';
@@ -170,7 +172,6 @@ export type PhoneAnswerRenderer = (markdown: string, opts?: { streaming?: boolea
 
 const DEFAULT_PORT = 4123;
 const PORT_PROBE_RANGE = 12;
-const HISTORY_LIMIT = 800;
 // Live transcript kept for a phone that joins mid-meeting. Bounded by both
 // segment count and characters so a long meeting stays flat in memory.
 const TRANSCRIPT_SEGMENT_LIMIT = 400;
@@ -183,12 +184,9 @@ const PHONE_IMAGE_MAX_BYTES = 12 * 1024 * 1024;
 const PHONE_IMAGE_HANDLER_TIMEOUT_MS = 20_000;
 // Desktop screenshots on the phone: the overlay's thumbnails (480 px JPEG,
 // ~30-60 kB). Main downscales anything bigger before it gets here; this cap is
-// the backstop. The overlay keeps its last 5, so does the phone's tray.
+// the backstop before the phone receives a live tray preview.
 export const PHONE_THUMB_MAX_CHARS = 400_000;
 const PHONE_THUMB_DATA_URL = /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/;
-const PHONE_TRAY_LIMIT = MAX_ATTACHMENTS;
-// Screenshots remembered by path, so a sent question can name them by path.
-const PHONE_SHOTS_REMEMBERED = 24;
 // Sent screenshots replayed to a phone that (re)connects: older ones leave the
 // history so the history frame stays small. The newest is always kept.
 const PHONE_IMAGE_HISTORY_CHARS = 1_200_000;
@@ -273,6 +271,7 @@ export class PhoneMirrorService {
   // while a Recap or a phone question streams. One string each: O(1) append,
   // O(1) replay (one WS frame per stream). `dirty`: tokens since the last render frame.
   private liveStreams = new Map<string, { content: string; label?: string; dirty: boolean }>();
+  private restoredImageOwner: string | null = null;
   private transcriptFinals: PhoneTranscriptSegment[] = [];
   private transcriptPartial: PhoneTranscriptSegment | null = null;
   private meetingActive = false;
@@ -694,6 +693,8 @@ export class PhoneMirrorService {
       this.transcriptFinals = [];
       this.transcriptPartial = null;
       this.history = [];
+      this.restoredImageOwner = null;
+      this.shots.clear();
       this.awaitingAnswers.clear();
       // The overlay drops a recording on either edge; the phone's chip must
       // not keep reading Stop. Its own 'meeting' frame resets the chip too.
@@ -711,25 +712,28 @@ export class PhoneMirrorService {
    * state reset keeps both surfaces on the same conversation. Screenshot
    * previews are display history only. The live LLM path receives the durable
    * conversation state separately through IntelligenceManager. */
-  restoreMeetingChat(entries: Array<{ question?: string; answer: string; timestamp: number; images?: string[] }>): void {
+  restoreMeetingChat(entries: Array<{ question?: string; answer: string; timestamp: number; images?: string[] }>, meetingId?: string): void {
     if (!Array.isArray(entries) || entries.length === 0) return;
+    this.restoredImageOwner = meetingId ? chatAttachmentOwner(meetingId) : null;
     for (const [index, entry] of entries.entries()) {
       const question = typeof entry?.question === 'string' ? entry.question.trim() : '';
       const answer = typeof entry?.answer === 'string' ? entry.answer.trim() : '';
-      if (!answer) continue;
       const id = `resume-${index}`;
       const savedAt = new Date(entry.timestamp);
       const createdAt = Number.isFinite(savedAt.getTime()) ? savedAt.toISOString() : new Date().toISOString();
-      const images = Array.isArray(entry.images)
-        ? entry.images.filter((image): image is string => typeof image === 'string' && image.startsWith('data:image/')).slice(0, MAX_ATTACHMENTS)
-        : [];
+      const images = (entry.images ?? []).flatMap(image => {
+        if (typeof image !== 'string') return [];
+        if (image.startsWith('data:image/')) return [image];
+        const prefix = `${CHAT_IMAGE_SCHEME}://${this.restoredImageOwner}/`;
+        const id = image.startsWith(prefix) ? image.slice(prefix.length) : '';
+        return this.restoredImageOwner && isChatAttachment(id) ? [`/saved-chat-image/${id}`] : [];
+      });
       if (question || images.length) {
         this.recordHistory({ id: `${id}:q`, role: 'user', content: question, createdAt, ...(images.length ? { images: images.map((thumb, i) => ({ id: `${id}:image:${i}`, thumb })) } : {}) });
       }
-      this.recordHistory({ id: `${id}:a`, role: 'assistant', content: answer, createdAt });
+      if (answer) this.recordHistory({ id: `${id}:a`, role: 'assistant', content: answer, createdAt });
     }
-    this.trimImageHistory();
-    this.broadcast({ type: 'history', messages: this.history.slice(-HISTORY_LIMIT) });
+    this.broadcast({ type: 'history', messages: this.history });
   }
 
   /** Restore the saved spoken transcript after a resumed meeting reset. */
@@ -766,7 +770,7 @@ export class PhoneMirrorService {
   setAttachments(items: Array<{ path: string; thumb: string }>): void {
     const next: PhoneAttachment[] = [];
     const paths: string[] = [];
-    for (const item of Array.isArray(items) ? items.slice(-PHONE_TRAY_LIMIT) : []) {
+    for (const item of Array.isArray(items) ? items : []) {
       const path = typeof item?.path === 'string' ? item.path : '';
       const thumb = typeof item?.thumb === 'string' ? item.thumb : '';
       if (!path || !isPhoneThumb(thumb)) continue;
@@ -779,7 +783,6 @@ export class PhoneMirrorService {
       next.push({ id: shot.id, thumb });
       paths.push(path);
     }
-    while (this.shots.size > PHONE_SHOTS_REMEMBERED) this.shots.delete(this.shots.keys().next().value as string);
     const same =
       next.length === this.attachments.length &&
       next.every((a, i) => a.id === this.attachments[i].id && a.thumb === this.attachments[i].thumb);
@@ -829,7 +832,6 @@ export class PhoneMirrorService {
     if (known) return known.id;
     const id = crypto.randomUUID();
     this.shots.set(path, { id, thumb: '', fromPhone: isPhoneImagePath(path) });
-    while (this.shots.size > PHONE_SHOTS_REMEMBERED) this.shots.delete(this.shots.keys().next().value as string);
     return id;
   }
 
@@ -1658,6 +1660,23 @@ export class PhoneMirrorService {
   }
 
   private handleHttp(req: http.IncomingMessage, res: http.ServerResponse): void {
+    const fullUrl = new URL(req.url || '/', 'http://localhost');
+    if (fullUrl.pathname.startsWith('/saved-chat-image/')) {
+      const token = fullUrl.searchParams.get('t');
+      const owner = this.restoredImageOwner;
+      const id = fullUrl.pathname.slice('/saved-chat-image/'.length);
+      const file = req.method === 'GET' && owner && token && timingSafeEqualStr(token, this.token)
+        ? new ChatAttachmentStore(app.getPath('userData')).resolve(owner, id)
+        : null;
+      if (!file) { res.writeHead(404); res.end(); return; }
+      const ext = path.extname(file).slice(1);
+      res.writeHead(200, { 'Content-Type': `image/${ext === 'jpg' ? 'jpeg' : ext}`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+      const source = createReadStream(file);
+      source.on('error', () => res.destroy());
+      res.on('close', () => source.destroy());
+      source.pipe(res);
+      return;
+    }
     const remote = req.socket.remoteAddress || '0.0.0.0';
     if (!this.rateAllow(remote)) {
       res.writeHead(429, { 'Content-Type': 'text/plain', 'Retry-After': '30' });
@@ -1665,7 +1684,6 @@ export class PhoneMirrorService {
       return;
     }
 
-    const fullUrl = new URL(req.url || '/', 'http://localhost');
     const requestOrigin = req.headers.origin || '';
     // Enforce strict 32-character [a-p] Chrome extension ID structure to prevent generic extension spoofing
     const originMatch = requestOrigin.match(/^chrome-extension:\/\/([a-p]{32})$/);
@@ -2145,7 +2163,6 @@ export class PhoneMirrorService {
     // Send recent history immediately so a phone joining mid-session has context.
     try {
       const replay = this.history
-        .slice(-HISTORY_LIMIT)
         .map((m) => (m.role === 'user' && this.awaitingAnswers.has(m.id.slice(2)) ? { ...m, awaiting: true } : m));
       ws.send(JSON.stringify({ type: 'history', messages: replay }));
       // Replay in-flight partial as a SINGLE token frame containing the full
@@ -2294,10 +2311,7 @@ export class PhoneMirrorService {
 
   private recordHistory(msg: PersistedMessage): void {
     this.history.push(msg);
-    // slice+reassign is O(1) GC pressure vs splice(0,n) which shifts every element.
-    if (this.history.length > HISTORY_LIMIT * 2) {
-      this.history = this.history.slice(-HISTORY_LIMIT);
-    }
+
   }
 
   private rateAllow(ip: string): boolean {

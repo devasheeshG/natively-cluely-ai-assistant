@@ -61,6 +61,10 @@ export const SCREEN_BEING_READ =
   + 'read rather than denying a screenshot was sent, and never guess what it '
   + 'showed. Otherwise ignore this note.]';
 
+export function usableScreenDescription(text: string | undefined): string | undefined {
+  return text?.includes(SCREEN_BEING_READ) || text?.includes(SCREEN_NOT_TRANSCRIBED) ? undefined : text;
+}
+
 /** Section labels, exported so tests and the truncation notice can name them. */
 export const SCREEN_DESCRIPTION_SECTIONS = Object.freeze({
   errors: 'Errors on screen',

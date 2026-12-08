@@ -2,6 +2,8 @@
 // Handles meeting lifecycle: stop, save, and recovery.
 // Extracted from IntelligenceManager to decouple DB operations from LLM orchestration.
 
+import { app } from 'electron';
+import { ChatAttachmentStore } from './services/meeting/chatAttachments';
 import { SessionTracker, TranscriptSegment } from './SessionTracker';
 import { LLMHelper } from './LLMHelper';
 import { DatabaseManager, Meeting } from './db/DatabaseManager';
@@ -468,6 +470,8 @@ export class MeetingPersistence {
     // A resumed meeting (2026-11-02, services/meeting/meetingResume.ts): the
     // saved meeting this session continues. Stop saves the whole meeting under
     // its id; the live copy holds the whole meeting too, so a crash keeps it.
+    private preparation = '';
+    private attachmentPartId: string | null = null;
     private resumeBase: ResumeBase | null = null;
     // Who may write each meeting's notes (2026-11-02). Every notes pass claims
     // the meeting (Stop, recovery) and a Resume claims it too, so a pass still
@@ -480,6 +484,13 @@ export class MeetingPersistence {
         this.writerGen.set(meetingId, gen);
         return gen;
     }
+    invalidateMeetingWriters(ids?: readonly string[]): void {
+        for (const id of ids ?? this.writerGen.keys()) {
+            this.claimWriter(id);
+            this.processing.delete(id);
+        }
+    }
+
     private isWriter(meetingId: string, gen: number): boolean {
         return (this.writerGen.get(meetingId) ?? 0) === gen;
     }
@@ -559,12 +570,13 @@ export class MeetingPersistence {
      * continues that saved meeting under the same id; the user's notes from it
      * become the running notes.
      */
-    public beginLiveMeeting(startedAt: number = Date.now(), opts?: { surface?: MeetingSurfaceKind; resume?: ResumeBase | null }): string {
+    public beginLiveMeeting(startedAt: number = Date.now(), opts?: { surface?: MeetingSurfaceKind; resume?: ResumeBase | null; preparation?: string }): string {
         // The meeting's clock starts here. It was left at the last reset (the
         // previous Stop, or app launch), so a saved meeting's start and length
         // included the idle time before it (2026-10-15).
         this.session.markMeetingStart(startedAt);
         this.resumeBase = opts?.resume ?? null;
+        this.preparation = this.resumeBase?.preparation ?? opts?.preparation ?? '';
         this.liveSurface = opts?.surface ?? this.resumeBase?.surface ?? null;
         const id = this.resumeBase?.meetingId ?? crypto.randomUUID();
         if (this.resumeBase) {
@@ -574,6 +586,18 @@ export class MeetingPersistence {
             this.claimWriter(this.resumeBase.meetingId);
         }
         this.liveJournal.begin(id, startedAt);
+        const partId = crypto.randomUUID().replace(/-/g, '');
+        this.attachmentPartId = partId;
+        const store = new ChatAttachmentStore(app.getPath('userData'));
+        this.session.setUsageImageArchive?.((paths) => {
+            if (this.liveJournal.meetingId !== id || this.mustNotPersist()) return [];
+            const ids: string[] = [];
+            for (const source of new Set(paths)) {
+                try { ids.push(store.archive(id, partId, source)); }
+                catch (error) { console.warn('[MeetingPersistence] Screenshot could not be archived:', (error as Error).message); }
+            }
+            return ids;
+        });
         // AI interactions past what memory keeps go to disk once each, so a
         // meeting with thousands of answers loses none (2026-10-16). Same
         // privacy rule as the journal: nothing is written for a meeting that
@@ -584,6 +608,13 @@ export class MeetingPersistence {
             catch (e) { console.warn('[MeetingPersistence] could not write older AI answers to disk:', (e as Error)?.message); }
         });
         return id;
+    }
+
+    private discardAttachmentPart(): void {
+        const id = this.liveJournal.meetingId;
+        if (!id || !this.attachmentPartId) return;
+        try { new ChatAttachmentStore(app.getPath('userData')).discardPart(id, this.attachmentPartId); }
+        catch (error) { console.warn('[MeetingPersistence] Could not remove unsaved screenshots:', (error as Error).message); }
     }
 
     /** The running meeting's AI interactions that left memory (oldest first). Read before its live row is removed. */
@@ -865,6 +896,7 @@ export class MeetingPersistence {
         // 0. Force-save any pending interim transcript
         this.session.flushInterimTranscript();
         await this.session.waitForUsagePreviews?.();
+        this.session.setUsageImageArchive?.(null);
 
         // 1. Snapshot valid data BEFORE resetting
         const durationMs = Date.now() - this.session.getSessionStartTime();
@@ -879,7 +911,8 @@ export class MeetingPersistence {
         this.resumeBase = null;
         const surface = this.liveSurface ?? undefined;
         this.liveSurface = null;
-        if (durationMs < 1000) {
+        if (durationMs < 1000 && !this.preparation && this.session.getPersistableUsage().length === 0) {
+            this.discardAttachmentPart();
             console.log("Meeting too short, ignoring.");
             this.liveJournal.end();
             this.session.reset();
@@ -901,6 +934,7 @@ export class MeetingPersistence {
         // (e.g. set via the renderer "Do not persist this meeting" toggle).
         const doNotPersist = this.mustNotPersist();
         if (doNotPersist) {
+            this.discardAttachmentPart();
             this.liveJournal.end();
             console.log('[MeetingPersistence] doNotPersist set — skipping save (no DB row, no summary).');
             try {
@@ -1070,6 +1104,7 @@ export class MeetingPersistence {
             isProcessed: false,
             summaryStatus: 'queued',
             recoveryMeta,
+            ...(!resumed && this.preparation ? { preparation: this.preparation } : {}),
             ...(userNotes ? { userNotes } : {}),
             // A resumed meeting whose notes were all cleared: cleared on the saved copy too.
             ...(!userNotes && resumed?.userNotes ? { userNotes: '' } : {}),
@@ -1185,6 +1220,7 @@ export class MeetingPersistence {
         const startedAt = this.session.getSessionStartTime();
         const metadata = this.session.getMeetingMetadata?.();
         const { startTime: _s, durationMs: _d, ...meta } = this.captureRecoveryMeta(metadata, this.captureModeSnapshot(), startedAt, Date.now() - startedAt);
+        if (!this.resumeBase && this.preparation) meta.preparation = this.preparation;
         if (this.liveUserNotes.trim()) meta.userNotes = this.liveUserNotes;
         if (this.liveNoteTemplateId) meta.noteTemplateId = this.liveNoteTemplateId;
         if (this.liveSurface) meta.surface = this.liveSurface;
@@ -2336,7 +2372,8 @@ export class MeetingPersistence {
             const durationMs = resumedFrom ? Math.max(0, resumedFrom.priorDurationMs) + liveDurationMs : liveDurationMs;
             const startedAt = resumedFrom && resumedFrom.startTime > 0 ? resumedFrom.startTime : row.startedAt;
             const hasNotes = typeof meta.userNotes === 'string' && meta.userNotes.trim().length > 0;
-            if (retentionNever || durationMs < 1000 || (row.transcript.length === 0 && row.usage.length === 0 && !hasNotes)) {
+            const hasPreparation = typeof meta.preparation === 'string' && Boolean(meta.preparation.trim());
+            if (retentionNever || (durationMs < 1000 && !row.usage.length && !hasPreparation) || (row.transcript.length === 0 && row.usage.length === 0 && !hasNotes && !hasPreparation)) {
                 try { db.removeLiveMeeting(row.id); } catch { /* next launch */ }
                 console.log(`[MeetingPersistence] Live meeting ${row.id} dropped (${retentionNever ? 'retention is "never"' : 'nothing to keep'}).`);
                 continue;
@@ -2350,6 +2387,7 @@ export class MeetingPersistence {
                 detailedSummary: { actionItems: [], keyPoints: [] },
                 transcript: row.transcript,
                 usage: row.usage,
+                ...(typeof meta.preparation === 'string' ? { preparation: meta.preparation } : {}),
                 ...(typeof meta.calendarEventId === 'string' ? { calendarEventId: meta.calendarEventId, source: 'calendar' as const } : {}),
                 ...(meta.calendarEvent ? { calendarEvent: meta.calendarEvent } : {}),
                 isProcessed: false,

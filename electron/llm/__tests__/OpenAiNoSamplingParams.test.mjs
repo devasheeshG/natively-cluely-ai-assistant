@@ -124,3 +124,19 @@ describe('OpenAI requests omit ALL sampling params (default temperature for all 
     }
   });
 });
+
+test('OpenAI sends the configured service tier for text and multimodal answers', async () => {
+  const key = '__nativelySettingsManagerV1__';
+  const previous = globalThis[key];
+  try {
+    const captured = [];
+    const helper = makeHelperWithStub(captured);
+    globalThis[key] = { get: name => name === 'openaiResponseTier' ? 'priority' : undefined };
+    await drain(helper.streamWithOpenai('question', 'sys', 'gpt-5.4'));
+    await drain(helper.streamWithOpenaiMultimodal('question', [], 'sys', 'gpt-5.4'));
+    assert.deepEqual(captured.map(body => body.service_tier), ['priority', 'priority']);
+  } finally {
+    if (previous) globalThis[key] = previous;
+    else delete globalThis[key];
+  }
+});

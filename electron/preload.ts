@@ -246,6 +246,8 @@ interface ElectronAPI {
   // API Key Management
   setGeminiApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
   setGroqApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
+  getOpenAiResponseTier: () => Promise<import('../src/lib/openAiResponseTier').OpenAiResponseTier>;
+  setOpenAiResponseTier: (tier: import('../src/lib/openAiResponseTier').OpenAiResponseTier) => Promise<boolean>;
   setOpenaiApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
   setClaudeApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
   setDeepseekApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
@@ -638,6 +640,8 @@ interface ElectronAPI {
   resetIntelligence: () => Promise<{ success: boolean; error?: string }>;
 
   // Meeting Lifecycle
+  saveMeetingChatMessage: (id: string, message: { id: string; role: 'user' | 'assistant'; content: string }) => Promise<boolean>;
+  setMeetingPreparation: (id: string, text: string) => Promise<boolean>;
   startMeeting: (metadata?: any) => Promise<{ success: boolean; error?: string }>;
   endMeeting: () => Promise<{ success: boolean; error?: string }>;
   /** Test-only (deep-run 2 issue 10): inject transcript segments with origin
@@ -2020,6 +2024,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // API Key Management
   setGeminiApiKey: (apiKey: string) => ipcRenderer.invoke('set-gemini-api-key', apiKey),
   setGroqApiKey: (apiKey: string) => ipcRenderer.invoke('set-groq-api-key', apiKey),
+  getOpenAiResponseTier: () => ipcRenderer.invoke('openai:get-response-tier'),
+  setOpenAiResponseTier: (tier: unknown) => ipcRenderer.invoke('openai:set-response-tier', tier),
   setOpenaiApiKey: (apiKey: string) => ipcRenderer.invoke('set-openai-api-key', apiKey),
   setClaudeApiKey: (apiKey: string) => ipcRenderer.invoke('set-claude-api-key', apiKey),
   setDeepseekApiKey: (apiKey: string) => ipcRenderer.invoke('set-deepseek-api-key', apiKey),
@@ -2476,6 +2482,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Meeting Lifecycle
+  saveMeetingChatMessage: (id: string, message: { id: string; role: 'user' | 'assistant'; content: string }) => ipcRenderer.invoke('meeting:save-chat-message', id, message),
+  setMeetingPreparation: (id: string, text: string) => ipcRenderer.invoke('meeting:set-preparation', id, text),
   startMeeting: (metadata?: any) => ipcRenderer.invoke('start-meeting', metadata),
   endMeeting: () => ipcRenderer.invoke('end-meeting'),
   debugInjectTranscript: (segments: Array<{ speaker?: string; text: string; timestamp?: number; confidence?: number }>) =>

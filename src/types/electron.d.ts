@@ -343,6 +343,8 @@ export interface ElectronAPI {
   // API Key Management
   setGeminiApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
   setGroqApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
+  getOpenAiResponseTier: () => Promise<import('../lib/openAiResponseTier').OpenAiResponseTier>;
+  setOpenAiResponseTier: (tier: import('../lib/openAiResponseTier').OpenAiResponseTier) => Promise<boolean>;
   setOpenaiApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
   setClaudeApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
   setDeepseekApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>
@@ -609,6 +611,8 @@ export interface ElectronAPI {
   modesApplyNoteTemplate?: (modeId: string, templateId: string) => Promise<{ success: boolean; sections?: Array<{ id: string; modeId: string; title: string; description: string; sortOrder: number }>; error?: 'pro_required' | 'unknown_template' | 'unknown_mode' | 'write_failed' | string }>
 
   // Meeting Lifecycle
+  saveMeetingChatMessage: (id: string, message: { id: string; role: 'user' | 'assistant'; content: string }) => Promise<boolean>;
+  setMeetingPreparation: (id: string, text: string) => Promise<boolean>;
   startMeeting: (metadata?: any) => Promise<{ success: boolean; error?: string; code?: string }>
   endMeeting: () => Promise<{ success: boolean; error?: string }>
   debugInjectTranscript: (segments: Array<{ speaker?: string; text: string; timestamp?: number; confidence?: number }>)

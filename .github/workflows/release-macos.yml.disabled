@@ -1,3 +1,4 @@
+# Disabled in the unsigned free fork. GitHub Actions ignores this file.
 name: Release (macOS signed + notarized)
 
 # Builds a Developer ID-signed, notarized, stapled macOS release (dmg + zip)

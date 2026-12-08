@@ -1,3 +1,4 @@
+import { usableScreenDescription } from '../services/screen/screenDescription';
 import { DirectAssistError } from './errors';
 import { DIRECT_ASSIST_PROVIDERS } from './types';
 import { getModelCapabilities, hasAssumedContextWindow, ollamaRequestContext } from '../llm/modelCapabilities';
@@ -377,7 +378,7 @@ function freezeHistory(
         imagePaths,
         imageCount: Math.max(declared, imagePaths.length),
         // One transcription for the whole set — see DirectAssistHistoryTurn.
-        imageDescription: typeof turn.imageDescription === 'string' ? turn.imageDescription.trim() : '',
+        imageDescription: typeof turn.imageDescription === 'string' ? usableScreenDescription(turn.imageDescription.trim()) ?? '' : '',
       });
     }));
 }
@@ -404,7 +405,10 @@ function selectCarriedHistoryImages(
   history: readonly DirectAssistNormalizedHistoryTurn[],
   currentImageCount: number,
 ): CarriedHistoryImages {
-  const room = DIRECT_ASSIST_MAX_DISPATCH_IMAGES - currentImageCount;
+  // A separate follow-up can revisit the entire latest screenshot set.
+  // Current attachments still take precedence when both sets are present.
+  const latestRaw = !currentImageCount ? history.findLast(turn => !turn.imageDescription && turn.imagePaths.length > 0) : undefined;
+  const room = Math.max(DIRECT_ASSIST_MAX_DISPATCH_IMAGES - currentImageCount, latestRaw?.imagePaths.length ?? 0);
   if (room <= 0) return { paths: [], positionsByTurn: new Map() };
   // Newest first so the most recent screen wins the last free slot; the result
   // is reversed back to history order because that is the order the model reads

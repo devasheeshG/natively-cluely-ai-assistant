@@ -4,8 +4,8 @@
  * carries on from where it stopped instead of starting empty.
  *
  * Main sends the entries with the start's `session-reset`
- * (electron/services/meeting/meetingResume.ts resumedChatFrom: the newest saved entries,
- * oldest first, with saved previews). This turns them into overlay messages: what was
+ * (electron/services/meeting/meetingResume.ts resumedChatFrom: all saved entries,
+ * oldest first, with attached images). This turns them into overlay messages: what was
  * typed shows as the user's question; a button or hotkey answer (What to
  * answer, Recap, a custom button) shows its name as a label, as it did live.
  *
@@ -24,10 +24,10 @@ function wasTyped(entry) {
 export function resumedChatMessages(entries, transcript = []) {
   const out = [];
   (Array.isArray(entries) ? entries : []).forEach((entry, i) => {
-    if (!entry || typeof entry.answer !== 'string' || !entry.answer.trim()) return;
+    if (!entry) return;
     const timestamp = Number(entry.timestamp) || 0;
     const question = typeof entry.question === 'string' ? entry.question.trim() : '';
-    if (question) {
+    if (question || entry.images?.length) {
       out.push({
         id: `resumed-${i}-q`,
         role: 'user',
@@ -38,7 +38,7 @@ export function resumedChatMessages(entries, transcript = []) {
         ...(Array.isArray(entry.images) && entry.images.length ? { screenshotPreviews: entry.images } : {}),
       });
     }
-    out.push({ id: `resumed-${i}-a`, role: 'system', text: entry.answer, timestamp });
+    if (typeof entry.answer === 'string' && entry.answer.trim()) out.push({ id: `resumed-${i}-a`, role: 'system', text: entry.answer, timestamp });
   });
   (Array.isArray(transcript) ? transcript : []).forEach((segment, index) => {
     if (!segment || typeof segment.text !== 'string' || !segment.text.trim()) return;

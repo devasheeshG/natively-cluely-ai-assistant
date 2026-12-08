@@ -169,8 +169,8 @@ test('an unresolved text-prefix skill guess falls back to plain text instead of 
 });
 
 test('attachments and captured page data are validated before Direct Assist dispatch', () => {
-  assert.match(ipc, /const DIRECT_ASSIST_MAX_IMAGES = MAX_ATTACHMENTS/);
-  assert.match(ipc, /candidate\.imagePaths\.length > DIRECT_ASSIST_MAX_IMAGES/);
+  assert.match(ipc, /const DIRECT_ASSIST_HISTORY_IMAGES = 5/);
+  assert.doesNotMatch(ipc, /candidate\.imagePaths\.length > DIRECT_ASSIST/);
   assert.match(ipc, /validateImagePath\(rendererPath, userDataDir\)/);
   assert.match(ipc, /fs\.realpathSync\.native\(userDataDir\)/);
   assert.match(ipc, /fs\.realpathSync\.native\(rendererPath\)/);
@@ -303,7 +303,7 @@ test('history attachments are validated by the SAME boundary, but a missing one 
 
   // Bounded sync IO: main must not walk 64 turns x 5 images of realpath +
   // stat + header read when only DIRECT_ASSIST_MAX_IMAGES can be dispatched.
-  assert.match(normalizeBlock, /let validationBudget = Math\.max\(0, DIRECT_ASSIST_MAX_IMAGES - \(/);
+  assert.match(normalizeBlock, /let validationBudget = Math\.max\(latestUntranscribed\?\.imagePaths\.length \?\? 0, DIRECT_ASSIST_HISTORY_IMAGES - \(/);
   assert.match(normalizeBlock, /for \(let i = rawTurns\.length - 1; i >= 0 && validationBudget > 0; i -= 1\)/);
 });
 

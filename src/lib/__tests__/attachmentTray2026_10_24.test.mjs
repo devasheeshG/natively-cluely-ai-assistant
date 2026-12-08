@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addAttachment, withoutFormulaImages, MAX_ATTACHMENTS } from '../attachmentTray.mjs';
+import { addAttachment, withoutFormulaImages } from '../attachmentTray.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const shot = (n) => ({ path: `/s/${n}.png`, preview: '' });
@@ -17,14 +17,13 @@ const paths = (tray) => tray.map((s) => s.path);
 const fill = (items, max) => items.reduce((tray, item) => addAttachment(tray, item, max), []);
 
 describe('addAttachment', () => {
-  test('screenshots alone: keeps more than five, drops the oldest at capacity, and ignores duplicates', () => {
+  test('screenshots alone: keeps every image and ignores duplicates', () => {
     const tray = fill([1, 2, 3, 4, 5, 6].map(shot));
-    assert.equal(MAX_ATTACHMENTS, 20);
     assert.deepEqual(paths(tray), [1, 2, 3, 4, 5, 6].map((n) => `/s/${n}.png`));
     assert.equal(addAttachment(tray, shot(4)), tray);
-    const full = fill(Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, i) => shot(i)));
-    assert.equal(full.length, MAX_ATTACHMENTS);
-    assert.equal(full[0].path, shot(1).path);
+    const full = fill(Array.from({ length: 151 }, (_, i) => shot(i)));
+    assert.equal(full.length, 151);
+    assert.equal(full[0].path, shot(0).path);
   });
 
   test('formula images take only the places left', () => {

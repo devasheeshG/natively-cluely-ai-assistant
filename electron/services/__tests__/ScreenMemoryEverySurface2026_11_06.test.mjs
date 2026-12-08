@@ -442,7 +442,7 @@ describe('wiring', () => {
 
   test('Direct Assist history looks a transcription up by bytes, then by names', () => {
     assert.match(read('electron/ipcHandlers.ts'),
-      /const described = screenStorePre\.getDescriptionForImageSet\(rawTurns\[i\]\.imagePaths\)\s*\|\| getTranscriptionByNames\(rawTurns\[i\]\.imagePaths\)\s*\|\| null;/);
+      /const described = screenStorePre\.getDescriptionForImageSet\(\[resolved\.canonicalPath\]\)\s*\|\| getTranscriptionByNames\(rawTurns\[i\]\.imagePaths\)\s*\|\| null;/);
   });
 
   test('Direct Assist asks for the backup, and its history reads it only for a screen sent neither as text nor as bytes', () => {

@@ -213,6 +213,7 @@ export class SessionTracker {
     private static readonly MAX_PERSISTED_SEGMENTS = 200_000;
     private fullUsage: any[] = []; // UsageInteraction
     private pendingUsagePreviews = new Set<Promise<void>>();
+    private archiveUsageImages: ((paths: readonly string[]) => string[]) | null = null;
     private usageImageSources = new WeakMap<object, readonly string[]>();
     /**
      * Every usage entry ever pushed, never reset (2026-11-19). The funnel's
@@ -1086,6 +1087,10 @@ export class SessionTracker {
         this.usageOverflowSink = sink;
     }
 
+    setUsageImageArchive(archive: ((paths: readonly string[]) => string[]) | null): void {
+        this.archiveUsageImages = archive;
+    }
+
     /** Every AI interaction of the meeting still in memory, for saving it (includes those before a mid-meeting reset). */
     getPersistableUsage(): any[] {
         const entries = this.usageArchive.length > 0 ? [...this.usageArchive, ...this.fullUsage] : this.fullUsage;
@@ -1360,11 +1365,19 @@ export class SessionTracker {
         if (entry && typeof entry.answer === 'string' && this.lastRepairedAnswer && entry.answer === this.lastRepairedAnswer.before) {
             entry.answer = this.lastRepairedAnswer.after;
         }
+        if (Array.isArray(imagePaths) && imagePaths.length > 0 && this.archiveUsageImages) {
+            const attachmentIds = this.archiveUsageImages(imagePaths);
+            if (attachmentIds.length) entry.attachmentIds = attachmentIds;
+            else if (entry.type === 'screenshot') return;
+        }
         this.fullUsage.push(entry);
         this.usagePushedTotal += 1;
         this.capUsageArray();
         if (Array.isArray(imagePaths) && imagePaths.length > 0) {
             this.usageImageSources.set(entry, imagePaths);
+            // Saved meetings reference original files. Previews are still used
+            // by callers without an active meeting archive.
+            if (this.archiveUsageImages) return;
             const previewPromise = makeUsagePreviews(imagePaths)
                 .then((images) => { if (images.length > 0) entry.images = images; })
                 .catch((err) => console.warn('[SessionTracker] Screenshot previews for usage failed:', err?.message ?? err))

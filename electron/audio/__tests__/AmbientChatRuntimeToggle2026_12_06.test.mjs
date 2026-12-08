@@ -92,7 +92,7 @@ test('the quick-settings menu exposes the control and the outer overlay stays un
 });
 
 test('resume restores the saved chat text and screenshot previews to both surfaces', () => {
-  assert.ok(main.includes('await this.materializeResumedChatImages(resumedChatFrom(resumeBase.usage))'));
+  assert.ok(main.includes('await this.materializeResumedChatImages(resumeBase.meetingId, resumedChatFrom(resumeBase.usage))'));
   assert.match(main, /PhoneMirrorService\.getInstance\(\)\.restoreMeetingChat\(resumedChat/);
   assert.match(main, /restoreMeetingTranscript\(resumeBase\.transcript/);
   assert.match(persistence, /this\.session\.restoreMeetingContext\?\.\(this\.resumeBase\.transcript\)/);

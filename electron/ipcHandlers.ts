@@ -1,3 +1,4 @@
+import { isOpenAiResponseTier } from '../src/lib/openAiResponseTier';
 // ipcHandlers.ts
 
 import * as crypto from 'crypto';
@@ -11,7 +12,7 @@ import { setOpenAtLogin, getOpenAtLogin } from './utils/windowsTaskbarPolicy';
 import { normalizeMeetingSurface } from './utils/meetingSurface';
 import { isDeletableScreenshotPath } from './utils/screenshotPathPolicy';
 import { openInNotepadBlockReason, resumeBlockReason } from './services/meeting/meetingResume';
-import { MAX_ATTACHMENTS } from '../src/lib/attachmentTray.mjs';
+import { chatAttachmentImages, usageWithUnsentAttachments } from './services/meeting/chatAttachments';
 import { micSettingsUri } from '../src/lib/micPermissionPolicy.mjs';
 import { resolveMacScreenStatus } from '../src/lib/permissionAttentionPolicy.mjs';
 import { applyPermissionsCardEvent, normalizePermissionsCardRecord } from '../src/lib/permissionsCardPolicy.mjs';
@@ -268,7 +269,7 @@ const DIRECT_ASSIST_REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const DIRECT_ASSIST_MAX_CURRENT_REQUEST_CHARS = 100_000;
 const DIRECT_ASSIST_MAX_CONTEXT_FIELD_CHARS = 200_000;
 const DIRECT_ASSIST_MAX_HISTORY_TURNS = 64;
-const DIRECT_ASSIST_MAX_IMAGES = MAX_ATTACHMENTS;
+const DIRECT_ASSIST_HISTORY_IMAGES = 5;
 const DIRECT_ASSIST_MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const DIRECT_ASSIST_IMAGE_MIMES: Readonly<Record<string, string>> = Object.freeze({
   '.png': 'image/png',
@@ -2651,6 +2652,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         const answerSurface: 'live' | 'chat' = options?.surface ?? (() => {
           try { return appState.getWindowHelper?.()?.getOverlayWindow?.()?.webContents?.id === senderId ? 'live' : 'chat'; } catch { return 'chat'; }
         })();
+        const meetingPreparation = answerSurface === 'live' && appState.getIsMeetingActive?.() ? llmHelper.getMeetingPreparation?.() : undefined;
         const myStreamId = ++_chatStreamId;
         const priorStream = _chatStreamsBySender.get(senderId);
         if (priorStream) {
@@ -3447,9 +3449,12 @@ export function initializeIpcHandlers(appState: AppState): void {
               user: composed.user,
               extra: { v3Sections: composed.sections ?? null, hasImages: (imagePaths?.length ?? 0) > 0 },
             });
+            const earlierImages = !imagePaths?.length && /\b(screenshots?|images?|pictures?|files?|read back)\b/i.test(v3Question)
+              ? latestMeetingImages(v3ConversationKey)
+              : undefined;
             const v3Stream = llmHelper.streamChatWithOutcome(
               composed.user,
-              imagePaths,
+              imagePaths?.length ? imagePaths : earlierImages,
               undefined,
               v3SystemPrompt,
               true,   // ignoreKnowledgeMode — V3 owns evidence; legacy injection must not re-enter
@@ -3469,7 +3474,7 @@ export function initializeIpcHandlers(appState: AppState): void {
               // Without it, a doc-grounded custom mode ran a second, ungoverned
               // retrieval and injected it around V3's filtered evidence, and
               // shapeDocumentGroundedSystemPrompt mutated V3's system prompt.
-              { v3Owned: true },
+              { v3Owned: true, meetingPreparation },
             );
 
             // Meta-preamble gate (2026-09-30): this path has no post-stream
@@ -3697,7 +3702,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                     // streamed filed this answer, and its screenshot, under the
                     // other turn's question.
                     v3Question.trim() || undefined,
-                    { screenSource: (require('./context-intelligence/question/conversation-state') as
+                    { imagePaths, screenSource: (require('./context-intelligence/question/conversation-state') as
                       typeof import('./context-intelligence/question/conversation-state')).screenSourceKey({ imagePaths }) },
                   ) : null;
                   // The screen text above is the ANSWERING pre-pass's paraphrase
@@ -5805,6 +5810,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             // never added to the model-visible prompt (the doc-grounded prompt
             // still strips prior assistant turns), so anti-contamination holds.
             {
+              meetingPreparation,
               answerType: answerPlan.answerType,
               forbiddenContextLayers: answerPlan.forbiddenContextLayers,
               // F-502: the t0-pinned mode. streamContextPolicy documents this as
@@ -8229,7 +8235,21 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  safeHandle('meeting:save-chat-message', (_, id: unknown, message: unknown) => {
+    if (typeof id !== 'string' || !message || typeof message !== 'object') return false;
+    const { id: messageId, role, content } = message as Record<string, unknown>;
+    if (typeof messageId !== 'string' || !messageId || messageId.length > 128 ||
+      (role !== 'user' && role !== 'assistant') || typeof content !== 'string' || !content.trim()) return false;
+    return DatabaseManager.getInstance().putMeetingChatMessage(id, { id: messageId, role, content });
+  });
+
+  safeHandle('meeting:set-preparation', (_, id: unknown, text: unknown) => {
+    if (typeof id !== 'string' || typeof text !== 'string') return false;
+    return DatabaseManager.getInstance().setMeetingPreparation(id, text);
+  });
+
   safeHandle('delete-meeting', async (_, id: string) => {
+    if (appState.getIntelligenceManager().resumedMeetingId === id) return false;
     // A shared meeting's link goes off with it: DatabaseManager.deleteMeeting
     // tells meetingDeleteObservers, which share links observe (outputsIpc).
     return DatabaseManager.getInstance().deleteMeeting(id);
@@ -8621,6 +8641,31 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   // ── Direct Assist ────────────────────────────────────────────────────────
+  function latestMeetingImages(conversationKey: string): string[] | undefined {
+    if (!conversationKey.startsWith('m:')) return undefined;
+    const { readProviderScopePolicy, isScopeDenied } = require('./context-intelligence/policies/provider-scope-policy') as
+      typeof import('./context-intelligence/policies/provider-scope-policy');
+    const policy = readProviderScopePolicy();
+    if (isScopeDenied('transcript', policy) || isScopeDenied('screenshots', policy)
+      || SettingsManager.getInstance().getScreenUnderstandingMode() === 'private_vision') return undefined;
+    const { getConversationState } = require('./context-intelligence/question/conversation-state-store') as
+      typeof import('./context-intelligence/question/conversation-state-store');
+    const { hasOnDeviceScreenText } = require('./context-intelligence/question/on-device-screen') as
+      typeof import('./context-intelligence/question/on-device-screen');
+    const turn = getConversationState(conversationKey)?.turns?.findLast(turn => turn.imagePaths?.length);
+    if (!turn?.imagePaths || hasOnDeviceScreenText(turn.screen)) return undefined;
+    const root = app.getPath('userData');
+    try {
+      const canonicalRoot = fs.realpathSync.native(root);
+      return turn.imagePaths.flatMap(file => {
+        const validated = resolveDirectAssistImagePath(file, root, canonicalRoot);
+        return validated.ok ? [validated.canonicalPath] : [];
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
   // Direct Assist is deliberately isolated from gemini-chat-stream, WTA, RAG,
   // Context V3, planners, validators, and repair passes. The renderer supplies
   // the current-turn inputs; main resolves the selected model and optional
@@ -8879,7 +8924,6 @@ export function initializeIpcHandlers(appState: AppState): void {
           // Shape is still strict — only AVAILABILITY is forgiving below.
           if (
             !Array.isArray(rawImagePaths)
-            || rawImagePaths.length > DIRECT_ASSIST_MAX_IMAGES
             || rawImagePaths.some((value: unknown) => typeof value !== 'string' || value.trim().length === 0)
           ) {
             return { requestId, error: directAssistError('INVALID_REQUEST', 'Direct Assist history contains an invalid turn.') };
@@ -8893,9 +8937,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       }
 
       // Validating every turn's attachments would be up to
-      // DIRECT_ASSIST_MAX_HISTORY_TURNS x DIRECT_ASSIST_MAX_IMAGES synchronous
+      // DIRECT_ASSIST_MAX_HISTORY_TURNS x DIRECT_ASSIST_HISTORY_IMAGES synchronous
       // realpath+stat+header-read triples on the main process, per Direct Assist
-      // turn. Only DIRECT_ASSIST_MAX_IMAGES of them can ever be dispatched, so
+      // turn. Only DIRECT_ASSIST_HISTORY_IMAGES of them can ever be dispatched, so
       // walk newest-first and stop at that many — the same set
       // selectCarriedHistoryImages would pick.
       // DESCRIPTIONS FIRST — a transcribed turn needs no bytes at all.
@@ -8924,11 +8968,14 @@ export function initializeIpcHandlers(appState: AppState): void {
       const { getTranscriptionByNames } = require('./services/screen/screenTranscription') as
         typeof import('./services/screen/screenTranscription');
       for (let i = rawTurns.length - 1; i >= 0; i -= 1) {
-        if (!rawTurns[i].imagePaths.length) continue;
+        if (rawTurns[i].imagePaths.length !== 1) continue;
         try {
+          const root = getCanonicalUserDataDir();
+          const resolved = root && resolveDirectAssistImagePath(rawTurns[i].imagePaths[0], userDataDir, root);
+          if (!resolved || !resolved.ok) continue;
           // By the files' bytes; once the queue has deleted them, by their
           // names (2026-11-06), or the screen of an older turn was lost.
-          const described = screenStorePre.getDescriptionForImageSet(rawTurns[i].imagePaths)
+          const described = screenStorePre.getDescriptionForImageSet([resolved.canonicalPath])
             || getTranscriptionByNames(rawTurns[i].imagePaths)
             || null;
           // A description made while that screenshot was being kept on this
@@ -8942,9 +8989,11 @@ export function initializeIpcHandlers(appState: AppState): void {
       const validated = new Map<string, string | null>();
       // Free payload slots only: the current turn's own attachments always win
       // them, so anything beyond this could never be dispatched anyway.
-      let validationBudget = Math.max(0, DIRECT_ASSIST_MAX_IMAGES - (
+      const latestUntranscribed = Array.isArray(candidate.imagePaths) && candidate.imagePaths.length ? undefined
+        : rawTurns.findLast((turn, index) => turn.imagePaths.length && !describedByTurn.has(index));
+      let validationBudget = Math.max(latestUntranscribed?.imagePaths.length ?? 0, DIRECT_ASSIST_HISTORY_IMAGES - (
         Array.isArray(candidate.imagePaths)
-          ? Math.min(candidate.imagePaths.length, DIRECT_ASSIST_MAX_IMAGES)
+          ? Math.min(candidate.imagePaths.length, DIRECT_ASSIST_HISTORY_IMAGES)
           : 0
       ));
       for (let i = rawTurns.length - 1; i >= 0 && validationBudget > 0; i -= 1) {
@@ -9005,7 +9054,6 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (candidate.imagePaths !== undefined) {
       if (
         !Array.isArray(candidate.imagePaths)
-        || candidate.imagePaths.length > DIRECT_ASSIST_MAX_IMAGES
         || candidate.imagePaths.some((value) => typeof value !== 'string' || value.trim().length === 0)
       ) {
         return { requestId, error: directAssistError('INVALID_ATTACHMENT', 'Image attachment payload is invalid.') };
@@ -9355,19 +9403,38 @@ export function initializeIpcHandlers(appState: AppState): void {
           matches.unshift(question);
           localPairs.set(key, matches);
         }
+        const { usableScreenDescription } = require('./services/screen/screenDescription') as
+          typeof import('./services/screen/screenDescription');
+        const userData = app.getPath('userData');
+        let canonicalRoot: string | undefined;
+        try { canonicalRoot = fs.realpathSync.native(userData); } catch { /* attachments are unavailable */ }
+        const latestImageTurn = request.imagePaths?.length ? undefined : recent.findLast(turn => turn.imagePaths?.length);
         const sharedHistory = recent.flatMap((turn) => {
           // Retain normalized attachments for live desktop turns that the
           // renderer already described. Phone and resumed turns live in main.
-          const local = turn.from === 'meeting' ? undefined : localPairs.get(JSON.stringify([turn.q, turn.a]))?.pop();
-          const screen = allowScreens && turn.screen && !hasOnDeviceScreenText(turn.screen) ? turn.screen : undefined;
+          const local = localPairs.get(JSON.stringify([turn.q, turn.a]))?.pop();
+          const privateScreen = hasOnDeviceScreenText(turn.screen);
+          const canCarry = allowScreens && !privateScreen;
+          const paths = turn === latestImageTurn && canCarry && canonicalRoot
+            ? (turn.imagePaths ?? []).flatMap(file => {
+              const validation = resolveDirectAssistImagePath(file, userData, canonicalRoot!);
+              return validation.ok ? [validation.canonicalPath] : [];
+            })
+            : canCarry ? local?.imagePaths : undefined;
+          const screen = canCarry ? usableScreenDescription(turn.screen) : undefined;
+          const description = paths?.length ? undefined : canCarry ? local?.imageDescription || screen : undefined;
           return [
-            { ...local, role: 'user' as const, content: turn.from === 'meeting' ? `[Interviewer] ${turn.q}` : local?.content ?? turn.q,
-              ...(screen && !local?.imageDescription ? { imageDescription: screen } : {}) },
+            { role: 'user' as const, content: turn.from === 'meeting' ? `[Interviewer] ${turn.q}` : local?.content ?? turn.q,
+              imagePaths: paths, imageDescription: description, imageCount: turn.imagePaths?.length ?? local?.imageCount },
             { role: 'assistant' as const, content: turn.a },
           ];
         });
         history.splice(0, history.length, ...sharedHistory);
       }
+    }
+    if (meetingIntelligence) {
+      const content = appState.processingHelper.getLLMHelper().getMeetingPreparation();
+      if (content) referenceFiles.unshift({ fileName: 'Meeting preparation', content });
     }
     const directRequest: DirectAssistRequestInput = Object.freeze({
       requestId: request.requestId,
@@ -14997,6 +15064,10 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  safeHandle('openai:get-response-tier', () => SettingsManager.getInstance().get('openaiResponseTier') ?? 'auto');
+  safeHandle('openai:set-response-tier', (_event, tier: unknown) =>
+    isOpenAiResponseTier(tier) && SettingsManager.getInstance().set('openaiResponseTier', tier));
+
   const validateCurlProviderPayload = (provider: unknown): { ok: true } | { ok: false; error: string } => {
     if (
       typeof provider !== 'object' ||
@@ -15015,6 +15086,10 @@ export function initializeIpcHandlers(appState: AppState): void {
     // module exists to prevent.
     if (!TEXT_PLACEHOLDER_RE.test((provider as any).curlCommand)) {
       return { ok: false, error: 'curlCommand must contain {{TEXT}} placeholder for the prompt' };
+    }
+
+    if ('responseTier' in provider && !isOpenAiResponseTier(provider.responseTier)) {
+      return { ok: false, error: 'Invalid OpenAI response tier' };
     }
 
     if (
@@ -17411,15 +17486,15 @@ export function initializeIpcHandlers(appState: AppState): void {
 
   safeHandle('get-meeting-details', async (event, id) => {
     const db = DatabaseManager.getInstance();
-    const details = db.getMeetingDetails(id);
+    let details = db.getMeetingDetails(id);
     // The meeting page polls this and the notepad reads it while notes are
     // written: notes left "being written" by a pass that is gone are settled
     // here, or both would wait on them for good (#778).
     const { isNotesPendingStatus } = require('./services/meeting/meetingResume') as typeof import('./services/meeting/meetingResume');
     if (details && isNotesPendingStatus(details.summaryStatus) && appState.getIntelligenceManager()?.settleAbandonedNotes(id)) {
-      return db.getMeetingDetails(id);
+      details = db.getMeetingDetails(id);
     }
-    return details;
+    return details && { ...details, usage: details.usage && usageWithUnsentAttachments(details.usage).map(entry => ({ ...entry, images: chatAttachmentImages(id, entry) })) };
   });
 
   // GLOBAL MEETING SEARCH V2 (Phase 9 wiring, behind global_search_v2_enabled).
@@ -18016,7 +18091,6 @@ export function initializeIpcHandlers(appState: AppState): void {
         if (imagePaths && imagePaths.length > 0) {
           if (
             !Array.isArray(imagePaths) ||
-            imagePaths.length > MAX_ATTACHMENTS ||
             imagePaths.some(
               (imagePath) => typeof imagePath !== 'string' || imagePath.trim().length === 0,
             )
@@ -18728,7 +18802,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   safeHandle('generate-custom-button', async (_, input: unknown) => {
     const { name, instruction, imagePaths, readMinutes } = (input && typeof input === 'object' ? input : {}) as { name?: unknown; instruction?: unknown; imagePaths?: unknown; readMinutes?: unknown };
     if (typeof name !== 'string' || !name.trim() || typeof instruction !== 'string') return { text: null };
-    const paths = Array.isArray(imagePaths) ? imagePaths.filter((p): p is string => typeof p === 'string').slice(0, MAX_ATTACHMENTS) : [];
+    const paths = Array.isArray(imagePaths) ? imagePaths.filter((p): p is string => typeof p === 'string') : [];
     if (paths.length) {
       // SECURITY: only images under userData, as generate-brainstorm.
       const { app } = require('electron');
@@ -22724,7 +22798,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (!fromOverlayWindow(event) || !Array.isArray(items)) return;
     try {
       PhoneMirrorService.getInstance().setAttachments(
-        items.slice(-MAX_ATTACHMENTS).map((item: any) => {
+        items.map((item: any) => {
           const path = typeof item?.path === 'string' ? item.path : '';
           return { path, thumb: path ? phoneThumb(path, item?.preview) : '' };
         }),
@@ -22747,7 +22821,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       PhoneMirrorService.getInstance().publishSentImages(
         id.slice(0, 80),
-        paths.filter((p): p is string => typeof p === 'string').slice(0, MAX_ATTACHMENTS),
+        paths.filter((p): p is string => typeof p === 'string'),
       );
     } catch (e) {
       console.warn('[PhoneMirror] sent screenshots mirror failed:', e);
@@ -23102,7 +23176,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         // The design on the table joins this turn's context (a follow-up typed
         // on the phone refines the design drawn on the desktop).
         if (phoneDiagramTurn) context = withDiagramTurnBlock(context, phoneDiagramTurn) || context;
-        const stream = llmHelper.streamChat(message, phoneImagePaths.length ? phoneImagePaths : undefined, context, phoneBasePrompt(resolveCodingPromptSignals({ answerType: phoneRouteOptions?.answerType as any, question: message }), 'live'), false, false, [], phoneController.signal, undefined, phoneRouteOptions);
+        const stream = llmHelper.streamChat(message, phoneImagePaths.length ? phoneImagePaths : undefined, context, phoneBasePrompt(resolveCodingPromptSignals({ answerType: phoneRouteOptions?.answerType as any, question: message }), 'live'), false, false, [], phoneController.signal, undefined, { ...phoneRouteOptions, meetingPreparation: llmHelper.getMeetingPreparation() });
         let full = '';
         let phoneSuperseded = false;
         // Deadline-guarded (Issue 1) — this is a live streaming surface too: a hung

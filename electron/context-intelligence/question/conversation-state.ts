@@ -36,13 +36,11 @@ export interface HistoryTurn {
   /**
    * What was ON SCREEN for this turn, as text.
    *
-   * The image itself reaches the provider only on the turn it is attached to,
-   * and is never re-sent (that would reopen the per-turn private_vision /
-   * screenshots gate for a screenshot the user has already cleared from the
-   * composer). Carrying the DESCRIPTION is what lets turn N still answer
-   * "what was in that screenshot?".
+   * Text supports recall on text-only routes. Direct Assist may also revisit
+   * the images through the original paths under its provider privacy rules.
    */
   screen?: string;
+  imagePaths?: readonly string[];
   /**
    * Who asked. 'meeting' = a question HEARD in the meeting (what-to-answer and
    * Auto Answer resolve it from the transcript, so it is usually the other
@@ -245,7 +243,7 @@ export const MAX_TURN_QUESTION_CHARS = 1200;
 /** Append a completed exchange, oldest-evicted. Pure; never mutates `turns`. */
 export function appendTurn(
   turns: readonly HistoryTurn[], q: string, a: string, screen?: string, from?: HistoryTurn['from'],
-  screenSource?: string,
+  screenSource?: string, imagePaths?: readonly string[],
 ): HistoryTurn[] {
   const rawQuestion = String(q ?? '');
   // Marked when cut, so a truncated message never reads as the whole of it.
@@ -259,7 +257,7 @@ export function appendTurn(
     ? rawShot.slice(0, MAX_TURN_SCREEN_CHARS) + SCREEN_TRUNCATION_MARKER
     : rawShot;
   return [...turns, {
-    q: question, a: answer, ...(shot ? { screen: shot } : {}), ...(from ? { from } : {}), ...(shot && screenSource ? { screenSource } : {}),
+    q: question, a: answer, ...(imagePaths?.length ? { imagePaths: [...imagePaths] } : {}), ...(shot ? { screen: shot } : {}), ...(from ? { from } : {}), ...(shot && screenSource ? { screenSource } : {}),
   }]
     .slice(-MAX_HISTORY_TURNS);
 }

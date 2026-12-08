@@ -332,7 +332,7 @@ function Preview() {
         <div className="h-screen w-screen overflow-hidden">
             <Launcher
                 request={request}
-                onStartMeeting={() => {}}
+                onStartMeeting={async () => false}
                 onOpenSettings={() => {}}
                 onOpenProfile={() => {}}
                 onOpenModes={() => {}}

@@ -142,6 +142,24 @@ export async function transcribeScreenForMemory(
   options: ScreenMemoryOptions = {},
 ): Promise<string> {
   if (!imagePaths.length) return '';
+  if (imagePaths.length > 1) {
+    const readings: string[] = [];
+    let complete = true;
+    for (const [index, image] of imagePaths.entries()) {
+      const text = await transcribeScreenForMemory([image], transcriptHint, options);
+      complete &&= Boolean(text);
+      readings.push(`Image ${index + 1}: ${text || 'could not be read'}`);
+    }
+    const description = readings.join('\n\n');
+    if (complete) {
+      const sha = hashImageSet(imagePaths);
+      if (sha) {
+        putScreenshotDescription(sha, description, '', '');
+        rememberTranscribedNames(imagePaths, sha);
+      }
+    }
+    return readings.some(reading => !reading.endsWith('could not be read')) ? description : '';
+  }
   try {
     const sha = hashImageSet(imagePaths);
     if (!sha) return '';

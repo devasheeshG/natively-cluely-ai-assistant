@@ -15,7 +15,7 @@
 // Pure: no electron, no database. The same on macOS and Windows
 // (MeetingResume2026_11_02.test.mjs).
 
-import { MAX_ATTACHMENTS } from '../../../src/lib/attachmentTray.mjs';
+import { isChatAttachment, usageWithUnsentAttachments } from './chatAttachments';
 
 export type MeetingSurfaceKind = 'overlay' | 'notepad';
 
@@ -67,6 +67,7 @@ export interface ResumeBase {
     calendarEvent?: any;
     source?: 'manual' | 'calendar';
     userNotes?: string;
+    preparation?: string;
     surface: MeetingSurfaceKind;
     /** What the saved notes carry into the resumed notes (resumeCarryFrom). */
     carry?: ResumeCarry;
@@ -155,7 +156,7 @@ export function applyResumeCarry<T extends Record<string, any>>(summary: T, carr
 
 /** The saved meeting, as the database gives it, made into what a resume needs. */
 export function resumeBaseFrom(
-    details: { id: string; title?: string; transcript?: any[]; usage?: any[]; calendarEventId?: string | null; calendarEvent?: any; source?: string | null; userNotes?: string | null; surface?: unknown } | null,
+    details: { id: string; title?: string; transcript?: any[]; usage?: any[]; calendarEventId?: string | null; calendarEvent?: any; source?: string | null; userNotes?: string | null; preparation?: string; surface?: unknown } | null,
     timing: { startTime: number; durationMs: number } | null,
 ): ResumeBase | null {
     if (!details || typeof details.id !== 'string' || !details.id) return null;
@@ -174,6 +175,7 @@ export function resumeBaseFrom(
     if (typeof details.calendarEventId === 'string' && details.calendarEventId) base.calendarEventId = details.calendarEventId;
     if (details.calendarEvent && typeof details.calendarEvent === 'object') base.calendarEvent = details.calendarEvent;
     if (details.source === 'manual' || details.source === 'calendar') base.source = details.source;
+    if (typeof details.preparation === 'string') base.preparation = details.preparation;
     if (typeof details.userNotes === 'string' && details.userNotes.trim()) base.userNotes = details.userNotes;
     return base;
 }
@@ -201,9 +203,6 @@ export function resumedPartAddedNothing(input: {
         && notes(input.userNotes) === notes(input.savedUserNotes);
 }
 
-/** Earlier answers the overlay shows again when a meeting is resumed (the newest). */
-export const RESUMED_CHAT_MAX = 400;
-
 /** A saved exchange with any retained screenshot evidence. */
 export interface ResumedChatEntry {
     type: string;
@@ -216,28 +215,28 @@ export interface ResumedChatEntry {
     images?: string[];
     /** Resume-only paths written by main from saved screenshot previews. */
     imagePaths?: string[];
+    attachmentIds?: string[];
     screenContext?: string;
 }
 
 /**
  * The saved meeting's answers for the overlay, so a resumed meeting's chat
- * carries on from where it stopped (2026-11-03): the newest RESUMED_CHAT_MAX,
- * oldest first, each with a question and an answer.
+ * carries on from where it stopped, oldest first.
  */
 export function resumedChatFrom(usage: unknown): ResumedChatEntry[] {
     if (!Array.isArray(usage)) return [];
     const out: ResumedChatEntry[] = [];
-    for (const u of usage) {
+    for (const u of usageWithUnsentAttachments(usage)) {
         if (!u || typeof u !== 'object') continue;
         const answer = typeof (u as any).answer === 'string' ? (u as any).answer.trim() : '';
-        if (!answer) continue;
         const question = typeof (u as any).question === 'string' ? (u as any).question.trim() : '';
         const rawImages = Array.isArray((u as any).images) ? (u as any).images : [];
         const images = rawImages
             .map((v: unknown) => typeof v === 'string' ? v : (v && typeof v === 'object' && typeof (v as any).thumb === 'string' ? (v as any).thumb : ''))
-            .filter((v: unknown): v is string => typeof v === 'string' && /^data:image\/(?:jpeg|png|webp);base64,/.test(v))
-            .slice(0, MAX_ATTACHMENTS);
-        const hasImageAttachments = rawImages.length > 0 || (Array.isArray((u as any).imagePaths) && (u as any).imagePaths.length > 0);
+            .filter((v: unknown): v is string => typeof v === 'string' && /^data:image\/(?:jpeg|png|webp);base64,/.test(v));
+        const attachmentIds = Array.isArray((u as any).attachmentIds) ? (u as any).attachmentIds.filter(isChatAttachment) : [];
+        if (!answer && !question && !images.length && !attachmentIds.length) continue;
+        const hasImageAttachments = attachmentIds.length > 0 || rawImages.length > 0 || (Array.isArray((u as any).imagePaths) && (u as any).imagePaths.length > 0);
         out.push({
             type: typeof (u as any).type === 'string' ? (u as any).type : 'chat',
             timestamp: Number((u as any).timestamp) || 0,
@@ -247,20 +246,11 @@ export function resumedChatFrom(usage: unknown): ResumedChatEntry[] {
             ...((u as any).synthetic === true ? { synthetic: true } : {}),
             ...(hasImageAttachments ? { hasImages: true } : {}),
             ...(images.length ? { images } : {}),
+            ...(attachmentIds.length ? { attachmentIds } : {}),
             ...(typeof (u as any).screenContext === 'string' ? { screenContext: (u as any).screenContext } : {}),
         });
     }
-    out.sort((a, b) => a.timestamp - b.timestamp);
-    const recent = out.slice(-RESUMED_CHAT_MAX);
-    // Keep text for every restored exchange and bound the renderer's initial
-    // media payload. Older images stay in the meeting's Usage history.
-    let imageChars = 0;
-    for (let i = recent.length - 1; i >= 0; i--) {
-        const entry = recent[i];
-        imageChars += entry.images?.reduce((total, image) => total + image.length, 0) ?? 0;
-        if (imageChars > 12_000_000) delete entry.images;
-    }
-    return recent;
+    return out.sort((a, b) => a.timestamp - b.timestamp);
 }
 
 /**

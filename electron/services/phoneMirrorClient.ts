@@ -2311,7 +2311,8 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             var img = document.createElement('img');
             img.alt = n > 1 ? 'Screenshot ' + (i + 1) + ' of ' + n + ' from your desktop' : 'Screenshot from your desktop';
             img.decoding = 'async';
-            img.src = image.thumb;
+            img.src = image.thumb.indexOf('/saved-chat-image/') === 0 ? image.thumb + '?t=' + encodeURIComponent(token) : image.thumb;
+            img.loading = 'lazy';
             shot.append(img);
             wrap.append(shot);
           });
@@ -2824,7 +2825,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           return (Array.isArray(list) ? list : []).filter(function (image) {
             var thumb = image && image.thumb;
             return !!image && typeof image.id === 'string' && typeof thumb === 'string' &&
-              (thumb.indexOf('data:image/jpeg;base64,') === 0 || thumb.indexOf('data:image/png;base64,') === 0);
+              (thumb.indexOf('data:image/jpeg;base64,') === 0 || thumb.indexOf('data:image/png;base64,') === 0 || /^\\/saved-chat-image\\/[a-f0-9]{32}-[a-f0-9]{64}\\.(png|jpe?g|webp|gif)$/.test(thumb));
           });
         }
         function trayHas(id) {
@@ -2837,6 +2838,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           img.alt = 'Attached screenshot';
           img.decoding = 'async';
           img.src = image.thumb;
+          img.loading = 'lazy';
           img.addEventListener('load', function () { if (trayCount) showNewestThumb(false); }, { once: true });
           var remove = document.createElement('button');
           remove.type = 'button';

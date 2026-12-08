@@ -16,12 +16,15 @@ import './llm/promptDebug';
 import './utils/pinUserData';
 
 import { buildEmbeddingConfig } from './rag/embeddingConfigIdentity';
-import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, systemPreferences, screen, desktopCapturer, clipboard } from "electron"
+import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, systemPreferences, screen, desktopCapturer, clipboard, protocol, net } from "electron"
 import * as crypto from "crypto"
 import path from "path"
 import fs from "fs"
 import os from "os"
-import { MAX_ATTACHMENTS } from '../src/lib/attachmentTray.mjs';
+import { meetingPreparationText } from '../src/lib/meetingPreparation';
+import { CHAT_IMAGE_SCHEME, ChatAttachmentStore, chatAttachmentImages, chatAttachmentOwner } from './services/meeting/chatAttachments';
+import { observeMeetingDeletes } from './db/meetingDeleteObservers';
+import { pathToFileURL } from 'node:url';
 import { windowsMicBlocker, windowsMicPage } from '../src/lib/micPermissionPolicy.mjs'
 import { SystemAudioHealthClassifier, peakToPeakInt16LE } from "./audio/systemAudioHealthClassifier.mjs"
 import { classifySttError } from "./audio/sttErrorClassifier.mjs"
@@ -1907,7 +1910,11 @@ export class AppState {
     this.notesWindowHelper = new NotesWindowHelper()
 
     // 3. Initialize other helpers
-    this.screenshotHelper = new ScreenshotHelper(this.view)
+    this.screenshotHelper = new ScreenshotHelper(this.view, file => {
+      if (this.isMeetingActive) {
+        this.intelligenceManager.pushUsage({ type: 'screenshot', timestamp: Date.now(), imagePaths: [file] });
+      }
+    })
     // Saved provider vision answers (2026-10-01). Before ProcessingHelper,
     // because its setModel at startup may refresh OpenRouter's catalogue, and
     // after dev:agent's userData override (module load, above whenReady).
@@ -7979,19 +7986,25 @@ export class AppState {
   private resumedChatImageDir: string | null = null;
 
   /** Materialize the previews for Direct Assist's existing image-path boundary. */
-  private async materializeResumedChatImages(entries: ResumedChatEntry[]): Promise<ResumedChatEntry[]> {
+  private async materializeResumedChatImages(meetingId: string, entries: ResumedChatEntry[]): Promise<ResumedChatEntry[]> {
     const { hasOnDeviceScreenText } = require('./context-intelligence/question/on-device-screen') as
       typeof import('./context-intelligence/question/on-device-screen');
     const settings = SettingsManager.getInstance();
     if (settings.getScreenUnderstandingMode() === 'private_vision'
-      || settings.get('providerDataScopes')?.screenshots === false) return entries;
-    let remaining = MAX_ATTACHMENTS;
-    const result = [...entries];
+      || settings.get('providerDataScopes')?.screenshots === false) {
+      return entries.map(entry => ({ ...entry, images: chatAttachmentImages(meetingId, entry) }));
+    }
+    // Legacy previews can be materialized when an old meeting has no originals.
+    // The request builder selects the images that fit the provider's payload.
+    let remaining = 5;
+    const store = new ChatAttachmentStore(app.getPath('userData'));
+    const owner = chatAttachmentOwner(meetingId);
+    const result = entries.map(entry => ({ ...entry, images: chatAttachmentImages(meetingId, entry) }));
     try {
-      for (let index = entries.length - 1; index >= 0 && remaining > 0; index--) {
+      for (let index = entries.length - 1; index >= 0; index--) {
         const entry = entries[index];
         if (entry.synthetic || hasOnDeviceScreenText(entry.screenContext)) continue;
-        const imagePaths: string[] = [];
+        const imagePaths = (entry.attachmentIds ?? []).map(id => store.resolve(owner, id)).filter((file): file is string => file !== null);
         for (const preview of (entry.images ?? []).slice(0, remaining)) {
           const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(preview);
           if (!match || match[2].length > 2_000_000) continue;
@@ -8002,7 +8015,7 @@ export class AppState {
           imagePaths.push(imagePath);
           remaining--;
         }
-        if (imagePaths.length) result[index] = { ...entry, imagePaths };
+        if (imagePaths.length) result[index] = { ...result[index], imagePaths };
       }
     } catch (error) {
       console.warn('[Main] Could not restore resumed screenshot files:', (error as Error)?.message);
@@ -8051,7 +8064,7 @@ export class AppState {
   }
 
   private async startMeetingTransition(metadata?: any): Promise<void> {
-    console.log('[Main] Starting Meeting...', metadata);
+    console.log('[Main] Starting Meeting...', { resume: Boolean(metadata?.resumeMeetingId) });
     this._meetingAudioRequest = metadata?.audio
       ? { inputDeviceId: metadata.audio.inputDeviceId, outputDeviceId: metadata.audio.outputDeviceId }
       : null;
@@ -8156,7 +8169,7 @@ export class AppState {
     }
 
     const resumedChat = resumeBase
-      ? await this.materializeResumedChatImages(resumedChatFrom(resumeBase.usage))
+      ? await this.materializeResumedChatImages(resumeBase.meetingId, resumedChatFrom(resumeBase.usage))
       : [];
 
     // Reset overlay position BEFORE the switch so the new meeting starts in
@@ -8184,6 +8197,12 @@ export class AppState {
     // the state event arrives, so the user only ever sees the overlay.
     this.windowHelper.setWindowMode('overlay', undefined, { hidden: startPlan.overlayHidden });
 
+    const preparation = resumeBase?.preparation ?? meetingPreparationText(metadata?.preparation);
+    this.processingHelper.getLLMHelper().setMeetingPreparation(preparation);
+    if (metadata && Object.prototype.hasOwnProperty.call(metadata, 'preparation')) {
+      const { preparation: _localPreparation, ...meetingMetadata } = metadata;
+      metadata = meetingMetadata;
+    }
     const meetingGeneration = ++this._meetingGeneration;
     this.isMeetingActive = true;
     this.autoAnswerUsage.meetingStarted();
@@ -8225,7 +8244,7 @@ export class AppState {
     try { setSttDictionaryTerms(getUserDictionary()); } catch { /* a hint, never a blocker */ }
     // The transcript goes to disk as it grows, so a quit or crash mid-meeting
     // is recovered at the next launch (services/meeting/LiveMeetingJournal.ts).
-    try { this.intelligenceManager.beginLiveMeeting(undefined, { surface: this.meetingSurface, resume: resumeBase }); } catch (e) { console.warn('[Main] live meeting journal unavailable:', (e as Error)?.message); }
+    try { this.intelligenceManager.beginLiveMeeting(undefined, { surface: this.meetingSurface, resume: resumeBase, preparation }); } catch (e) { console.warn('[Main] live meeting journal unavailable:', (e as Error)?.message); }
     // The notes window's page belongs to this meeting now; someone who keeps
     // the window open gets it back, without it taking focus. A resume keeps
     // the meeting's notes on the page.
@@ -8293,7 +8312,7 @@ export class AppState {
             entry.answer,
             entry.screenContext,
             entry.question,
-            { anchor: true, ...(entry.type === 'assist' && entry.source === 'direct_spoken' ? { from: 'meeting' as const } : {}) },
+            { anchor: true, imagePaths: entry.imagePaths, ...(entry.type === 'assist' && entry.source === 'direct_spoken' ? { from: 'meeting' as const } : {}) },
           );
         }
       } catch (error) {
@@ -8305,7 +8324,7 @@ export class AppState {
           answer: entry.answer,
           timestamp: entry.timestamp,
           ...(entry.images ? { images: entry.images } : {}),
-        })));
+        })), resumeBase?.meetingId);
       } catch (error) {
         console.warn('[Main] Could not restore companion chat history:', (error as Error)?.message);
       }
@@ -8786,6 +8805,7 @@ export class AppState {
     // "Meeting ongoing" pill reverts to "Start Natively" immediately;
     // trailing transcript finals are still accepted via `_isDraining`.
     this.isMeetingActive = false;
+    this.processingHelper.getLLMHelper().setMeetingPreparation('');
     this._meetingGeneration++;
     this._isDraining = true;
     this.sttGap.endMeeting();
@@ -8948,6 +8968,7 @@ export class AppState {
         // 3. Snapshot transcript + persist placeholder + queue title/summary LLM.
         //    intelligenceManager.stopMeeting itself runs LLM in background.
         const stopResult = await this.intelligenceManager.stopMeeting();
+        this.screenshotHelper.clearQueues();
         const meetingId = stopResult?.meetingId ?? null;
         // The notes window says its notes are going into the meeting notes.
         try { this.liveNotes.meetingEnded(meetingId); } catch { /* the window keeps its text */ }
@@ -10113,7 +10134,6 @@ export class AppState {
   public async attachImageToMeeting(imagePath: string): Promise<boolean> {
     const delivered = await this.sendAttachedImage(imagePath, { quiet: true })
     this.phoneImages.push({ path: imagePath, at: Date.now(), used: false })
-    if (this.phoneImages.length > MAX_ATTACHMENTS) this.phoneImages = this.phoneImages.slice(-MAX_ATTACHMENTS)
     return delivered
   }
 
@@ -11423,6 +11443,8 @@ export class AppState {
 // CredentialsManager), which an inline statement here could never beat. The
 // dev-only agent override below still runs at module scope, after all imports,
 // so it keeps winning over the pin.
+protocol.registerSchemesAsPrivileged([{ scheme: CHAT_IMAGE_SCHEME, privileges: { standard: true, secure: true } }]);
+
 const agentUserData = !app.isPackaged ? process.env.NATIVELY_AGENT_USER_DATA : undefined;
 if (agentUserData) {
   // Before whenReady and before anything reads userData, or the log file and
@@ -11578,6 +11600,19 @@ async function initializeApp() {
   // 2. Wait for app to be ready
   logStartupPhase('before-app-whenReady');
   await app.whenReady()
+  const chatImages = new ChatAttachmentStore(app.getPath('userData'));
+  protocol.handle(CHAT_IMAGE_SCHEME, async (request) => {
+    const url = new URL(request.url);
+    if (request.method !== 'GET' || url.search || url.username || url.password) return new Response(null, { status: 404 });
+    const file = chatImages.resolve(url.hostname, url.pathname.slice(1));
+    return file ? net.fetch(pathToFileURL(file).href) : new Response(null, { status: 404 });
+  });
+  observeMeetingDeletes(target => ({
+    commit: () => {
+      AppState.peekInstance()?.getIntelligenceManager().invalidateMeetingWriters(target === 'all' ? undefined : target.ids);
+    },
+    abort: () => {},
+  }));
   nativeOomTrace.initialize()
   nativeOomTrace.record('app-ready', {
     pid: process.pid,
@@ -12816,7 +12851,11 @@ if (process.env.THINKING_MATRIX === '1') {
   }
 
   // Recover unprocessed meetings (persistence check)
-  appState.getIntelligenceManager().recoverUnprocessedMeetings().catch(err => {
+  appState.getIntelligenceManager().recoverUnprocessedMeetings().then(() => {
+    const owners = DatabaseManager.getInstance().getChatAttachmentOwners();
+    const active = appState.getIntelligenceManager().liveMeetingId;
+    if (owners) chatImages.sweepOrphans(active ? [...owners, active] : owners);
+  }).catch(err => {
     console.error('[Main] Failed to recover unprocessed meetings:', err);
   });
 

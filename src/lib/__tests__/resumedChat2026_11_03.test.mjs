@@ -22,7 +22,7 @@ test('each answer comes back with its question; buttons show as labels, typed qu
     ['user', 'What to Answer'], ['system', 'Say the launch moves.'],
     ['user', 'Who owns billing?'], ['system', 'Priya.'],
     ['user', 'Recap Meeting'], ['system', 'Launch on the 18th.'],
-    ['user', 'what did Sam say'], ['system', 'He agreed.'],
+    ['user', 'what did Sam say'], ['system', 'He agreed.'], ['user', 'Empty'],
   ]);
   assert.equal(m[0].isQuickActionLabel, true);
   assert.equal(m[0].hasScreenshot, true);

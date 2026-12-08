@@ -32,6 +32,7 @@ on:
 
 jobs:
   electron-entry-smoke:
+    if: github.repository == 'Natively-AI-assistant/natively-cluely-ai-assistant'
     # Natively ships on macOS AND Windows, so shared build/test behavior must be
     # proven on both. A macOS-only job cannot catch Windows-specific breakage in
     # package scripts: npm runs them through cmd.exe there, which has no POSIX
@@ -483,7 +484,7 @@ jobs:
     # skipped cleanly via the env gate.
     name: API Smoke (weekly)
     runs-on: macos-latest
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.repository == 'Natively-AI-assistant/natively-cluely-ai-assistant' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
 
     steps:
       - name: Checkout

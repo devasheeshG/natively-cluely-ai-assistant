@@ -69,12 +69,12 @@ test('every build path that packs a mac app also ensures BOTH canvas arches', ()
   }
 
   const workflow = fs.readFileSync(
-    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml'),
+    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml.disabled'),
     'utf8'
   );
   assert.ok(
     workflow.includes(STEP),
-    'release-macos.yml hand-rolls its build stages, so it must call ' +
+    'release-macos.yml.disabled hand-rolls its build stages, so it must call ' +
       `${STEP} explicitly — it never runs app:build:signed`
   );
 });
@@ -100,12 +100,12 @@ test('every build path that packs a mac app also ensures BOTH llama.cpp runtimes
   assert.ok(!pkg.scripts.postinstall.includes(STEP), 'postinstall should not fetch the Intel llama.cpp runtime');
 
   const workflow = fs.readFileSync(
-    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml'),
+    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml.disabled'),
     'utf8'
   );
   assert.ok(
     workflow.indexOf(STEP) !== -1 && workflow.indexOf(STEP) < workflow.indexOf('electron-builder --mac'),
-    `release-macos.yml hand-rolls its build stages, so it must call ${STEP} before electron-builder`
+    `release-macos.yml.disabled hand-rolls its build stages, so it must call ${STEP} before electron-builder`
   );
 
   // The step asks for the two packages node-llama-cpp actually imports on a Mac,
@@ -124,11 +124,11 @@ test('the release workflow allows enough time for the notary retry budget', () =
   // backoff per DMG, on top of a ~55 min signed build with two app notarizations.
   // Too small a timeout kills the job mid-retry and the retry buys nothing.
   const workflow = fs.readFileSync(
-    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml'),
+    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml.disabled'),
     'utf8'
   );
   const m = workflow.match(/timeout-minutes:\s*(\d+)/);
-  assert.ok(m, 'release-macos.yml should declare timeout-minutes');
+  assert.ok(m, 'release-macos.yml.disabled should declare timeout-minutes');
   assert.ok(
     Number(m[1]) >= 150,
     `timeout-minutes is ${m[1]}; the retry budget needs materially more than the original 90`
@@ -137,7 +137,7 @@ test('the release workflow allows enough time for the notary retry budget', () =
 
 test('the release workflow checks out only the required premium submodule', () => {
   const workflow = fs.readFileSync(
-    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml'),
+    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml.disabled'),
     'utf8'
   );
   assert.doesNotMatch(
@@ -207,7 +207,7 @@ test('ad-hoc-sign.js does NOT hand-set the MAIN app CFBundleName (Electron finds
 });
 
 test('committed productName matches the single source of truth (release builds use it verbatim)', () => {
-  // release-macos.yml invokes electron-builder DIRECTLY (it hand-rolls stages to
+  // release-macos.yml.disabled invokes electron-builder DIRECTLY (it hand-rolls stages to
   // dodge a rimraf race, so package-app.js's per-platform productName swap never
   // runs). The committed productName IS the release on-disk identity, so it must
   // equal scripts/disguise-name.cjs (now "Natively" — stealth reverted). If a
@@ -218,7 +218,7 @@ test('committed productName matches the single source of truth (release builds u
     pkg.build?.productName,
     disguise.darwin,
     `committed build.productName must equal disguise-name.cjs darwin ("${disguise.darwin}"); ` +
-      `release-macos.yml uses the committed value verbatim`
+      `release-macos.yml.disabled uses the committed value verbatim`
   );
 });
 

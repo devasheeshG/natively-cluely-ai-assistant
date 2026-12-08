@@ -8,7 +8,6 @@ import util from "util"
 import sharp, { type OverlayOptions } from "sharp"
 import { exec as execShell } from "child_process"
 import { FORMULA_IMAGE_PREFIX } from "./services/formulaScreenshotHandoff"
-import { MAX_ATTACHMENTS } from "../src/lib/attachmentTray.mjs"
 import { isDeletableScreenshotPath } from "./utils/screenshotPathPolicy"
 
 // Module-level: promisified shell exec created once per process lifetime.
@@ -482,7 +481,6 @@ export async function captureWindowThumbnail(titles: string[], maxEdge: number =
 export class ScreenshotHelper {
   private screenshotQueue: string[] = []
   private extraScreenshotQueue: string[] = []
-  private readonly MAX_SCREENSHOTS = MAX_ATTACHMENTS
   // The extension's formula images (#645), one list per capture, kept apart
   // from the queues so they never push out the user's own screenshots.
   private formulaImageCaptures: string[][] = []
@@ -497,7 +495,7 @@ export class ScreenshotHelper {
 
   private view: "queue" | "solutions" = "queue"
 
-  constructor(view: "queue" | "solutions" = "queue") {
+  constructor(view: "queue" | "solutions" = "queue", private readonly onCapture?: (file: string) => void) {
     this.view = view
 
     // Initialize directories
@@ -738,7 +736,7 @@ export class ScreenshotHelper {
           await shellExecAsync(this.getScreenshotCommand(screenshotPath, false))
         }
 
-        await this.enqueue(screenshotPath, 'queue')
+        this.enqueue(screenshotPath, 'queue')
       } else {
         screenshotPath = path.join(this.extraScreenshotDir, `${uuidv4()}.png`)
         console.log(`[ScreenshotHelper] Using extra screenshots directory: ${screenshotPath}`);
@@ -756,7 +754,7 @@ export class ScreenshotHelper {
           await shellExecAsync(this.getScreenshotCommand(screenshotPath, false))
         }
 
-        await this.enqueue(screenshotPath, 'extra')
+        this.enqueue(screenshotPath, 'extra')
       }
 
       console.log(`[ScreenshotHelper] Screenshot successful: ${screenshotPath}`);
@@ -806,8 +804,8 @@ export class ScreenshotHelper {
 
       console.log(`[ScreenshotHelper] Selective screenshot successful: ${screenshotPath}`);
 
-      // Add to queue so it appears in getScreenshots() and respects the cap
-      await this.enqueue(screenshotPath, 'queue')
+      // Add to queue so it appears in getScreenshots()
+      this.enqueue(screenshotPath, 'queue')
 
       return screenshotPath
     } catch (error) {
@@ -816,23 +814,11 @@ export class ScreenshotHelper {
     }
   }
 
-  /**
-   * Add a saved image to its queue, dropping (and deleting) the oldest past
-   * MAX_SCREENSHOTS. The one place the cap lives, for captures and for images
-   * that arrive from elsewhere (addExternalImage).
-   */
-  private async enqueue(imagePath: string, which: 'queue' | 'extra'): Promise<void> {
-    const queue = which === 'queue' ? this.screenshotQueue : this.extraScreenshotQueue
-    queue.push(imagePath)
-    if (queue.length <= this.MAX_SCREENSHOTS) return
-    const removedPath = queue.shift()
-    if (!removedPath) return
-    try {
-      await fs.promises.unlink(removedPath)
-      console.log(`[ScreenshotHelper] Removed old ${which === 'queue' ? '' : 'extra '}screenshot: ${removedPath}`)
-    } catch (error) {
-      console.warn(`[ScreenshotHelper] Failed to remove old ${which === 'queue' ? '' : 'extra '}screenshot: ${removedPath}`, error)
-    }
+  /** Keep the active capture available until the chat saves or clears it. */
+  private enqueue(imagePath: string, which: 'queue' | 'extra'): void {
+    const queue = which === 'queue' ? this.screenshotQueue : this.extraScreenshotQueue;
+    queue.push(imagePath);
+    this.onCapture?.(imagePath);
   }
 
   /**
@@ -855,7 +841,7 @@ export class ScreenshotHelper {
     const dir = which === 'queue' ? this.screenshotDir : this.extraScreenshotDir
     const imagePath = path.join(dir, `${prefix}${uuidv4()}.${ext}`)
     await fs.promises.writeFile(imagePath, data)
-    await this.enqueue(imagePath, which)
+    this.enqueue(imagePath, which)
     return imagePath
   }
 

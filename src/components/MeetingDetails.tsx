@@ -1,3 +1,4 @@
+import MeetingPreparationEditor from './meeting/MeetingPreparationEditor';
 import React, { useState, useRef, useEffect, useLayoutEffect, useId, useMemo } from 'react';
 import { useT } from '../i18n';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
@@ -730,9 +731,7 @@ const UsageInteraction: React.FC<{
             {(interaction.question || images.length > 0) && (
                 <div className="group/q flex flex-col items-end">
                     {/* The screenshots this answer used, above the question the way a
-                        message shows its attachments. Previews are made when the answer
-                        is logged (electron usagePreviews.ts); the screenshots themselves
-                        are deleted after the meeting. Click opens one full size. */}
+                        message shows its attachments. Click opens the saved image. */}
                     {images.length > 0 && (
                         <motion.div {...enter({ x: 8 }, staggerDelay)} className="mb-1.5 flex flex-wrap justify-end gap-1.5 max-w-[80%]">
                             {images.map((src, k) => (
@@ -743,7 +742,7 @@ const UsageInteraction: React.FC<{
                                     aria-label={images.length > 1 ? `${t('Screenshot')} ${k + 1} / ${images.length}` : t('Screenshot')}
                                     className="block overflow-hidden rounded-[14px] border border-border-subtle bg-bg-input cursor-zoom-in transition-[opacity,transform] duration-150 ease-out hover:opacity-90 active:scale-[0.98]"
                                 >
-                                    <img src={src} alt="" decoding="async" draggable={false} className="block h-[108px] w-auto max-w-[220px] object-cover" />
+                                    <img src={src} alt="" loading="lazy" decoding="async" draggable={false} className="block h-[108px] w-auto max-w-[220px] object-cover" />
                                 </button>
                             ))}
                         </motion.div>
@@ -1097,12 +1096,14 @@ interface Meeting {
         question?: string;
         answer?: string;
         items?: string[];
-        /** JPEG data-URL previews of the screenshots the answer used (electron usagePreviews.ts). */
+        /** Saved screenshots and previews from earlier app versions. */
         images?: string[];
     }>;
     summaryStatus?: MeetingSummaryStatus;
     /** What the user typed in the notes window during the meeting, exactly as typed. */
     userNotes?: string;
+    preparation?: string;
+    postCallChat?: Array<{ id: string; role: 'user' | 'assistant'; content: string }>;
     /** What it was taken on (2026-11-02): decides where Resume lives (meetingResume.ts). None on older meetings. */
     surface?: 'overlay' | 'notepad';
 }
@@ -1888,6 +1889,26 @@ const MeetingDetails: React.FC<MeetingDetailsProps> = ({ meeting: initialMeeting
     const isLight = useResolvedTheme() === 'light';
     // We need local state for the meeting object to reflect optimistic updates
     const [baseMeeting, setMeeting] = useState<Meeting>(initialMeeting);
+    const [preparationDraft, setPreparationDraft] = useState<string | null>(null);
+    const [preparationBusy, setPreparationBusy] = useState(false);
+    const [preparationError, setPreparationError] = useState(false);
+    const savePreparation = async () => {
+        if (preparationDraft === null) return true;
+        setPreparationBusy(true);
+        setPreparationError(false);
+        try {
+            const preparation = preparationDraft.trim();
+            if (!await window.electronAPI.setMeetingPreparation(baseMeeting.id, preparation)) throw new Error('Save failed');
+            setMeeting(last => ({ ...last, preparation }));
+            setPreparationDraft(null);
+            return true;
+        } catch {
+            setPreparationError(true);
+            return false;
+        } finally {
+            setPreparationBusy(false);
+        }
+    };
     // Earlier versions of the notes (kept by Regenerate), one tab each, and the
     // one shown. Showing a version swaps only the notes; everything else on the
     // page (title, transcript, speaker names) stays the meeting's own.
@@ -2422,13 +2443,14 @@ const MeetingDetails: React.FC<MeetingDetailsProps> = ({ meeting: initialMeeting
     const resumeOnPage = resumeSpot(baseMeeting.surface) === 'page';
     // Notes still being written do not hold Resume back: the resumed Stop writes
     // them over the whole meeting (meetingResume.resumeBlockReason).
-    const resumeDisabled = meetingRunning || resumeBusy;
+    const resumeDisabled = meetingRunning || resumeBusy || preparationBusy;
     const resumeHint = meetingRunning ? t('Stop the meeting that is running first')
         : t('Keep recording into this meeting');
     const resumeMeeting = async () => {
         if (resumeDisabled) return;
         setResumeBusy(true);
         try {
+            if (!await savePreparation()) return;
             const result = await resumeSavedMeeting(meeting.id);
             if (!result.success) setResumeNotice(resumeProblem(result.code));
         } catch {
@@ -3224,6 +3246,14 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                 </div>
 
                 <div className="max-w-4xl mx-auto px-8 pb-32">{/* pb-32 for floating footer clearance */}
+                    <MeetingPreparationEditor
+                        value={preparationDraft ?? baseMeeting.preparation ?? ''}
+                        onChange={setPreparationDraft}
+                        onSave={() => { void savePreparation(); }}
+                        dirty={preparationDraft !== null}
+                        busy={preparationBusy}
+                        error={preparationError}
+                    />
                     {/* Tab Content — keyed by tab, so a switch remounts it and the swap
                         (.mn-tab-in, index.css) plays on the incoming tab only. */}
                     <div
@@ -4241,6 +4271,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
 
             {/* Chat Overlay */}
             <MeetingChatOverlay
+                key={meeting.id}
                 isOpen={isChatOpen}
                 onClose={() => {
                     setIsChatOpen(false);
@@ -4253,7 +4284,8 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                     summary: meeting.detailedSummary?.overview,
                     keyPoints: meeting.detailedSummary?.keyPoints,
                     actionItems: meeting.detailedSummary?.actionItems,
-                    transcript: meeting.transcript
+                    transcript: meeting.transcript,
+                    history: meeting.postCallChat
                 }}
                 initialQuery={submittedQuery}
                 onNewQuery={(newQuery) => {

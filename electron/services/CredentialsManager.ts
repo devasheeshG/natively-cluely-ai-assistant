@@ -63,6 +63,7 @@ export interface CustomProvider {
     id: string;
     name: string;
     curlCommand: string;
+    responseTier?: import('../../src/lib/openAiResponseTier').OpenAiResponseTier;
     /**
      * Whether this provider can accept screenshots. When undefined, vision
      * support is auto-detected from the cURL template (an `{{IMAGE_BASE64}}`
@@ -89,6 +90,7 @@ export interface CurlProvider {
     id: string;
     name: string;
     curlCommand: string;
+    responseTier?: import('../../src/lib/openAiResponseTier').OpenAiResponseTier;
     responsePath: string; // e.g. "choices[0].message.content"
 }
 

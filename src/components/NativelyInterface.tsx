@@ -1344,6 +1344,7 @@ const MessageRow = React.memo(
                           <img
                             src={src}
                             alt={t('Attached screenshot')}
+                            loading="lazy"
                             draggable={false}
                             className={`h-full w-full ${isOpen ? 'object-contain' : 'object-cover'} ${
                               isOpen ? '' : 'object-top'

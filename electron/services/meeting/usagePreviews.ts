@@ -1,15 +1,10 @@
 import fs from 'node:fs';
-import { MAX_ATTACHMENTS } from '../../../src/lib/attachmentTray.mjs';
 
 /*
  * Previews of the screenshots an answer used, for the Meeting Notes Usage tab.
  *
- * The screenshots themselves do not outlive the meeting: ScreenshotHelper keeps
- * at most five per queue (older files are unlinked as new ones arrive) and
- * clearQueues() deletes the rest. So the preview is made when the usage entry is
- * logged, while the files are still there, and it travels with the entry into
- * ai_interactions.metadata_json (DatabaseManager.saveMeeting). Deleting the
- * meeting deletes its previews with the row; there are no files to clean up.
+ * Saved chat sessions keep the original images in chatAttachments.ts. This
+ * is a preview fallback for usage records written outside that archive.
  *
  * sharp is the image library ScreenshotHelper already ships on macOS and Windows.
  * It runs on the libuv pool, so this never blocks the main thread.
@@ -17,17 +12,14 @@ import { MAX_ATTACHMENTS } from '../../../src/lib/attachmentTray.mjs';
 
 /** Longest edge of a preview, in pixels: readable when opened, small in the DB. */
 export const USAGE_PREVIEW_MAX_EDGE = 2048;
-/** At most this many previews per usage entry. */
-export const USAGE_PREVIEW_MAX_IMAGES = MAX_ATTACHMENTS;
 export const USAGE_PREVIEW_JPEG_QUALITY = 70;
 
 /**
  * JPEG data URLs for the given screenshot files, in order, de-duplicated and
- * capped. A file that is already gone or cannot be decoded is skipped.
+ * in full. A file that is already gone or cannot be decoded is skipped.
  */
 export async function makeUsagePreviews(imagePaths: readonly string[] | null | undefined): Promise<string[]> {
-    const paths = [...new Set((imagePaths ?? []).filter((p): p is string => typeof p === 'string' && p.length > 0))]
-        .slice(0, USAGE_PREVIEW_MAX_IMAGES);
+    const paths = [...new Set((imagePaths ?? []).filter((p): p is string => typeof p === 'string' && p.length > 0))];
     if (paths.length === 0) return [];
     const { default: sharp } = await import('sharp');
     const previews: string[] = [];

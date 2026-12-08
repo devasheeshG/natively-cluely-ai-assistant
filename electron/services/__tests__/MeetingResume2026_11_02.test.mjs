@@ -151,7 +151,7 @@ describe('a resumed part that added nothing keeps the notes (pure, 2026-11-03)',
 });
 
 describe('the overlay\'s chat carries on after a resume (pure, 2026-11-03)', () => {
-    test('answers only, oldest first, within the history budget', () => {
+    test('all exchanges oldest first, including unanswered questions', () => {
         const usage = [
             { type: 'chat', timestamp: 30, question: 'Second?', answer: 'B', source: 'manual_chat', imagePaths: ['/x.png'] },
             { type: 'assist', timestamp: 10, question: 'What to Answer', answer: 'A', images: [{ data: 'big' }] },
@@ -160,14 +160,15 @@ describe('the overlay\'s chat carries on after a resume (pure, 2026-11-03)', () 
             { type: 'chat', timestamp: 40, question: 'Recap Meeting', answer: 'R', source: 'generated_action', synthetic: true },
         ];
         const out = resume.resumedChatFrom(usage);
-        assert.deepEqual(out.map((e) => e.answer), ['A', 'B', 'R']);
+        assert.deepEqual(out.map((e) => e.answer), ['A', '', 'B', 'R']);
         assert.equal(out[0].hasImages, true);
-        assert.equal(out[1].hasImages, true);
-        assert.equal(out[2].synthetic, true);
+        assert.equal(out[2].hasImages, true);
+        assert.equal(out[3].synthetic, true);
         assert.doesNotMatch(JSON.stringify(out), /big|x\.png/);
-        const many = Array.from({ length: resume.RESUMED_CHAT_MAX + 15 }, (_, i) => ({ type: 'chat', timestamp: i, question: `q${i}`, answer: `a${i}` }));
+        const many = Array.from({ length: 512 }, (_, i) => ({ type: 'chat', timestamp: i, question: `q${i}`, answer: `a${i}` }));
         const last = resume.resumedChatFrom(many);
-        assert.equal(last.length, resume.RESUMED_CHAT_MAX);
+        assert.equal(last.length, many.length);
+        assert.equal(last[0].answer, 'a0');
         assert.equal(last.at(-1).answer, `a${many.length - 1}`);
         assert.deepEqual(resume.resumedChatFrom(undefined), []);
     });
@@ -433,6 +434,69 @@ describe('resuming a saved meeting (database)', () => {
         assert.ok(await waitFor(() => processed(id)));
         return { id, start };
     };
+
+    test('original screenshots survive Stop, later captures, and reopening; delete removes only the owner', async () => {
+        const { SessionTracker } = require(dist('SessionTracker.js'));
+        const { ChatAttachmentStore, chatAttachmentOwner } = require(dist('services/meeting/chatAttachments.js'));
+        const store = new ChatAttachmentStore(tmpDir);
+        const db = DatabaseManager.getInstance();
+        const meeting = async (label, count, quit = false) => {
+            const session = new SessionTracker();
+            const persistence = new MeetingPersistence(session, llm());
+            const id = persistence.beginLiveMeeting(Date.now() - 2000, { preparation: `Brief for ${label}` });
+            const files = Array.from({ length: count }, (_, i) => {
+                const file = path.join(tmpDir, `${label}-${i}.png`);
+                fs.writeFileSync(file, `${label}:${i}`);
+                return file;
+            });
+            for (const file of files) session.pushUsage({ type: 'screenshot', timestamp: Date.now(), imagePaths: [file] });
+            session.logUsage('chat', `Open ${label}`, 'Here is the answer', files);
+            if (quit) {
+                assert.equal(persistence.flushLiveMeeting('quit'), true);
+            } else {
+                await persistence.stopMeeting();
+            }
+            for (const file of files) fs.unlinkSync(file);
+            return id;
+        };
+        const first = await meeting('first', 31);
+        const second = await meeting('second', 24, true);
+        await new MeetingPersistence(new SessionTracker(), llm()).recoverUnprocessedMeetings();
+        const one = resume.resumedChatFrom(db.getMeetingDetails(first).usage);
+        const two = resume.resumedChatFrom(db.getMeetingDetails(second).usage);
+        assert.equal(one.length, 1, 'capture records are not duplicated when a completed turn contains the images');
+        assert.equal(one[0].attachmentIds.length, 31);
+        assert.equal(two[0].attachmentIds.length, 24);
+        assert.equal(fs.readFileSync(store.resolve(chatAttachmentOwner(first), one[0].attachmentIds[0]), 'utf8'), 'first:0');
+        assert.equal(fs.readFileSync(store.resolve(chatAttachmentOwner(second), two[0].attachmentIds.at(-1)), 'utf8'), 'second:23');
+        assert.equal(new MeetingPersistence(new SessionTracker(), llm()).loadResumeBase(first).preparation, 'Brief for first');
+        assert.equal(db.putMeetingChatMessage(first, { id: 'p', role: 'user', content: 'Post-call prompt' }), true);
+        assert.equal(db.putMeetingChatMessage(first, { id: 'a', role: 'assistant', content: 'Post-call reply' }), true);
+        assert.deepEqual(db.getMeetingDetails(first).postCallChat.map(row => row.content), ['Post-call prompt', 'Post-call reply']);
+        assert.equal(db.deleteMeeting(first), true);
+        assert.equal(store.resolve(chatAttachmentOwner(first), one[0].attachmentIds[0]), null);
+        assert.ok(store.resolve(chatAttachmentOwner(second), two[0].attachmentIds[0]));
+        assert.equal(db.putMeetingChatMessage(first, { id: 'late', role: 'assistant', content: 'Do not recreate the chat' }), false);
+    });
+
+    test('capture-only chats keep screenshots without asking the model', async () => {
+        const { SessionTracker } = require(dist('SessionTracker.js'));
+        const { ScreenshotHelper } = require(dist('ScreenshotHelper.js'));
+        const { ChatAttachmentStore, chatAttachmentOwner } = require(dist('services/meeting/chatAttachments.js'));
+        const tracker = new SessionTracker();
+        const persistence = new MeetingPersistence(tracker, llm());
+        const id = persistence.beginLiveMeeting(Date.now() - 2000);
+        const screenshots = new ScreenshotHelper('queue', file => tracker.pushUsage({
+            type: 'screenshot', timestamp: Date.now(), imagePaths: [file],
+        }));
+        const file = await screenshots.addExternalImage(Buffer.from('original image bytes'), 'png');
+        await persistence.stopMeeting();
+        await fs.promises.unlink(file);
+        const [entry] = resume.resumedChatFrom(DatabaseManager.getInstance().getMeetingDetails(id).usage);
+        assert.equal(entry.answer, '');
+        const store = new ChatAttachmentStore(tmpDir);
+        assert.equal(fs.readFileSync(store.resolve(chatAttachmentOwner(id), entry.attachmentIds[0]), 'utf8'), 'original image bytes');
+    });
 
     test('Stop stores what the meeting was taken on; the meeting page reads it', async () => {
         const { id } = await savedNotepadMeeting('Q4 launch sync');

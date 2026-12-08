@@ -75,7 +75,7 @@ test('packaged and development apps declare the Apple Speech privacy purpose', (
 
 test('release runner carries the macOS 26 SDK required by SpeechTranscriber', () => {
   const workflow = fs.readFileSync(
-    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml'),
+    path.join(repoRoot, '.github', 'workflows', 'release-macos.yml.disabled'),
     'utf8'
   );
   assert.match(workflow, /runs-on:\s*macos-26\b/);
