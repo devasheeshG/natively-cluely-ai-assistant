@@ -266,3 +266,14 @@ test('a reported window replaces the assumed one, larger or smaller than 64 000 
   assert.equal(buildDirectAssistRequest(input({ selection, contextWindowTokens: 32_000 })).maxContextChars, (32_000 - 4_000 - 1_000) * 4);
   assert.equal(buildDirectAssistRequest(input({ selection, contextWindowTokens: 8_192 })).maxContextChars, (8_192 - 4_000 - 1_000) * 4);
 });
+
+test('a long typed paste survives the guessed custom-endpoint budget', async () => {
+  const { prepareDirectAssistPrompt } = await load();
+  const pasted = '# Context\n' + '    - keep the exact text\n'.repeat(4500) + '\nPlease review the last line.';
+  const prepared = prepareDirectAssistPrompt(input({
+    selection: { provider: 'curl', model: 'curl-provider-1' },
+    currentRequest: pasted,
+  }));
+  assert.ok(pasted.length > 100_000);
+  assert.ok(prepared.userPrompt.includes(pasted));
+});

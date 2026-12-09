@@ -73,8 +73,8 @@ test('word delete measures inline atoms as one character each', () => {
 
 test('a late paste lands only in a live session, on top of what was typed meanwhile', () => {
   const overlay = read('src/components/NativelyInterface.tsx');
-  assert.match(overlay, /if \(!stealthTapActiveRef\.current \|\| escSuppressUntilNextActive \|\| !pastedText\(text\)\) return;/);
-  assert.match(overlay, /setInputValue\(\(prev\) => paste\(\{ value: prev, allSelected \}, text \?\? ''\)\.value\)/);
+  assert.match(overlay, /if \(!stealthTapActiveRef\.current \|\| escSuppressUntilNextActive \|\| !pastedText\(text, true\)\) return;/);
+  assert.match(overlay, /setInputValue\(\(prev\) => paste\(\{ value: prev, allSelected \}, text \?\? '', true\)\.value\)/);
   const page = read('src/components/NotesWindow.tsx');
   assert.match(page, /if \(!text \|\| !hookTypingRef\.current \|\| fieldRef\.current !== f\) return;/);
 });

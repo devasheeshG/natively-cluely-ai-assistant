@@ -95,7 +95,8 @@ describe('the overlay shows its controls in every style', () => {
   });
 
   test('the placeholder carries the screenshot hint in every style', () => {
-    const placeholder = overlay.slice(overlay.indexOf('{/* Custom Rich Placeholder */}'), overlay.indexOf("t('Ask anything…')"));
+    const start = overlay.indexOf('{/* Custom Rich Placeholder */}');
+    const placeholder = overlay.slice(start, overlay.indexOf("t('Ask anything…')", start));
     assert.match(placeholder, /for selective screenshot/);
     assert.doesNotMatch(placeholder, /isLavenderTheme/);
   });

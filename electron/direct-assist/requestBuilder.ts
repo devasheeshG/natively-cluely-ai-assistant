@@ -497,7 +497,11 @@ export function buildDirectAssistRequest(input: DirectAssistRequestInput): Direc
   const windowIsAssumed = hasAssumedContextWindow(capabilities) && reportedWindow === Number.POSITIVE_INFINITY;
   const requestedMax = Number.isFinite(input.maxContextChars)
     ? Number(input.maxContextChars)
-    : windowIsAssumed ? ASSUMED_WINDOW_MAX_CONTEXT_CHARS : Number.POSITIVE_INFINITY;
+    : windowIsAssumed
+      // The guessed target can trim supporting material, but it should not
+      // reject the user's own paste before the configured provider sees it.
+      ? Math.max(ASSUMED_WINDOW_MAX_CONTEXT_CHARS, input.currentRequest.length + 4_096)
+      : Number.POSITIVE_INFINITY;
   const providerMessageCap = input.selection.provider === 'natively'
     ? NATIVELY_API_MESSAGE_CHAR_CAP
     : Number.POSITIVE_INFINITY;

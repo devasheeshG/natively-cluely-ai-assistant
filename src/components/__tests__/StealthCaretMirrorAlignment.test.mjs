@@ -52,7 +52,8 @@ describe('stealth caret mirror', () => {
     });
 
     test('input and mirror are scrolled together to the insertion point', () => {
-        assert.match(TSX, /input\.scrollLeft = input\.scrollWidth;\s*mirror\.scrollLeft = input\.scrollLeft;/);
+        assert.match(TSX, /input\.scrollLeft = input\.scrollWidth;[\s\S]*?mirror\.scrollLeft = input\.scrollLeft;/);
+        assert.match(TSX, /input\.scrollTop = input\.scrollHeight;[\s\S]*?mirror\.scrollTop = input\.scrollTop;/);
         assert.match(TSX, /ref=\{caretMirrorRef\}/);
     });
 });

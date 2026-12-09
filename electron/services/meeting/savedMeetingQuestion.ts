@@ -1,3 +1,4 @@
+import { isSpokenSavedLine } from '../../intelligence/savedTranscriptOrigin';
 import type { Meeting } from '../../db/DatabaseManager';
 import { hasOnDeviceScreenText } from '../../context-intelligence/question/on-device-screen';
 import { ChatAttachmentStore } from './chatAttachments';
@@ -15,7 +16,7 @@ export function savedMeetingQuestion(meeting: Meeting, query: string, userData: 
     const evidence = {
         title: meeting.title,
         preparation: meeting.preparation,
-        transcript: (meeting.transcript ?? []).map(({ speaker, text }) => ({ speaker, text })),
+        transcript: (meeting.transcript ?? []).filter(isSpokenSavedLine).map(({ speaker, text }) => ({ speaker, text })),
         liveChat: usage.filter(entry => entry.question || entry.answer)
             .map(({ question, answer }) => ({ question, answer })),
         savedMeetingChat: (meeting.postCallChat ?? []).map(({ role, content }) => ({ role, content })),

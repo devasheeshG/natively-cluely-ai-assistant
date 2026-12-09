@@ -115,7 +115,7 @@ test('overlay: reopening is quiet (no focus) and leaves an open overlay alone (O
 });
 
 test('overlay: the warnings end with the meeting, not on the start-side session reset (O1)', () => {
-  assert.match(overlay, /onMeetingStateChanged\?\.\(\(data\) => \{\s*if \(!data\?\.isActive\) setAudioWarnings\(resetAudioWarnings\(\)\);/);
+  assert.match(overlay, /onMeetingStateChanged\?\.\(\(data\) => \{\s*if \(!data\?\.isActive\) \{\s*setAudioWarnings\(resetAudioWarnings\(\)\);/);
   // main checks permissions BEFORE the start-side reset; clearing there would
   // wipe this meeting's "Screen Recording Blocked" as it arrives.
   const reset = overlay.slice(overlay.indexOf("console.log('[NativelyInterface] Resetting session state...');"));

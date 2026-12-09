@@ -51,8 +51,8 @@ fs.mkdirSync(shotDir, { recursive: true });
 fs.mkdirSync(extraDir, { recursive: true });
 const CAPTURE = path.join(shotDir, 'capture-1.png');
 const PHONE_PHOTO = path.join(extraDir, 'phone-1a2b.jpg');
-fs.writeFileSync(CAPTURE, 'png');
-fs.writeFileSync(PHONE_PHOTO, 'jpg');
+fs.writeFileSync(CAPTURE, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+fs.writeFileSync(PHONE_PHOTO, Buffer.from([0xff, 0xd8, 0xff]));
 const thumb = (seed) => 'data:image/jpeg;base64,' + Buffer.from('thumb-' + seed).toString('base64');
 
 const invokeHandlers = new Map();
@@ -133,6 +133,7 @@ const intelligenceManager = new Proxy({
 const appState = {
   getWindowHelper: () => ({ getOverlayWindow: () => overlay, getLauncherWindow: () => launcher }),
   getMainWindow: () => overlay,
+  getIsMeetingActive: () => true,
   getIntelligenceManager: () => intelligenceManager,
   takePhoneChatImages: () => [PHONE_PHOTO],
   dropPhoneImage: (p) => dropped.push(p),
@@ -140,6 +141,7 @@ const appState = {
     // Whatever else the phone path asks the helper answers "no".
     getLLMHelper: () => new Proxy({
       getKnowledgeOrchestrator: () => null,
+      textTurn: () => undefined,
       streamChat: (message, imagePaths) => {
         streamChatCalls.push({ message, imagePaths });
         return (async function* () { yield 'ok'; })();

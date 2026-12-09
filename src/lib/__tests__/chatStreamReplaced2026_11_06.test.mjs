@@ -68,7 +68,7 @@ test('an older question with no token yet cannot claim the new card: dropped unt
 });
 
 test('wiring: main names the stream before anything else of it; the overlay floors on it; every typed send arms the wait', () => {
-  assert.match(ipc, /_chatStreamsBySender\.set\(senderId, \{ streamId: myStreamId, controller: myController \}\);\s*(?:\/\/[^\n]*\n\s*)*try \{ event\.sender\.send\('gemini-stream-started', \{ streamId: myStreamId \}\); \}/);
+  assert.match(ipc, /_chatStreamsBySender\.set\(senderId, \{ streamId: myStreamId, controller: myController \}\);\s*(?:\/\/[^\n]*\n\s*)*try \{ event\.sender\.send\('gemini-stream-started', \{ streamId: myStreamId, attachmentWarning: attachments\?\.warning \}\); \}/);
   const handler = ipc.split('const _geminiChatStreamHandler = async (')[1].split('const myStreamId = ++_chatStreamId;')[0];
   assert.doesNotMatch(handler, /event\.sender\.send\(/, 'nothing reaches the overlay before the id exists');
   assert.match(overlay, /onGeminiStreamStarted\(\(data\) => \{\s*if \(typeof data\?\.streamId !== 'number'\) return;\s*replacedChatStreamFloorRef\.current = data\.streamId - 1;\s*awaitingChatStreamStartRef\.current = false;/);
