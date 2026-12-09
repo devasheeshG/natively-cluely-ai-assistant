@@ -175,6 +175,14 @@ const LANGUAGE_DISPLAY_NAMES: Record<string, string> = {
 const displayLanguageName = (lang: string): string =>
   LANGUAGE_DISPLAY_NAMES[lang] || (lang ? lang[0].toUpperCase() + lang.slice(1) : '');
 
+// Leave indentation intact for display and Copy. Remove just the fence lines.
+function overlayCodeFence(part: string) {
+  const opening = /^```([\w+#-]*)[^\r\n`]*(?:\r?\n|$)/.exec(part);
+  const body = part.slice(opening?.[0].length ?? 3);
+  const code = body.endsWith('```') ? body.slice(0, -3).replace(/\r?\n[ \t]*$/, '') : body;
+  return { lang: opening?.[1] ?? '', code };
+}
+
 // Shared header for finished code and open fences while an answer streams.
 const CodeBlockChrome = ({ lang, code, className, labelClass, style }: {
   lang: string;
@@ -10366,14 +10374,7 @@ Provide only the answer, nothing else.`;
         // One fenced CODE part → the code card. Shared by the code-only path
         // (the regex split above, unchanged) and the diagram path below.
         const renderFencePart = (part: string, key: React.Key): React.ReactNode => {
-          // Language class allows +/#/- so c++, objective-c, f# match.
-          const match = part.match(/```([\w+#-]*)\s+([\s\S]*?)(?:```|$)/);
-          const lang = match && match[1] ? match[1] : '';
-          // Raw, UNTRIMMED — see below for why the streaming path
-          // must not trim this.
-          const rawCode = match && match[2]
-            ? match[2]
-            : part.replace(/^```[\w+#-]*\s*/, '').replace(/```$/, '');
+          const { lang, code: rawCode } = overlayCodeFence(part);
           // Still-open fence on a still-streaming row → the
           // per-completed-line preview (kills the flicker, adds
           // the per-line reveal fade). Anything else (already
@@ -10389,9 +10390,7 @@ Provide only the answer, nothing else.`;
             // the unhighlighted in-progress line for one extra
             // tick, then flip to highlighted-and-faded-in a tick
             // late — a small but real one-tick color pop on every
-            // single line. The static HighlightedCode path below
-            // still trims (rawCode.trim()) since a finalized block
-            // should never show a stray trailing blank line.
+            // single line.
             return (
               <StreamingHighlightedCode
                 key={key}
@@ -10412,7 +10411,7 @@ Provide only the answer, nothing else.`;
           return (
             <HighlightedCode
               key={key}
-              code={isUnifiedDiff(lang, rawCode) ? rawCode.replace(/\r?\n$/, '') : rawCode.trim()}
+              code={rawCode}
               lang={lang}
               isLightTheme={isLightTheme}
               codeTheme={codeTheme}
@@ -10627,41 +10626,23 @@ Provide only the answer, nothing else.`;
             <div className="text-[14px] leading-relaxed">
               {parts.map((part, i) => {
                 if (part.startsWith('```')) {
-                  // Robust matching: handles unclosed blocks for streaming (```...$)
-                  const match = part.match(/```(\w*)\s+([\s\S]*?)(?:```|$)/);
-
-                  // Fallback logic: if it starts with ticks, treat as code (even if unclosed)
-                  if (match || part.startsWith('```')) {
-                    const lang = match && match[1] ? match[1] : 'python';
-                    let code = '';
-
-                    if (match && match[2]) {
-                      code = match[2].trim();
-                    } else {
-                      // Manual strip if regex failed
-                      code = part
-                        .replace(/^```\w*\s*/, '')
-                        .replace(/```$/, '')
-                        .trim();
-                    }
-
-                    return (
-                      <HighlightedCode
-                        key={i}
-                        code={code}
-                        lang={lang}
-                        isLightTheme={isLightTheme}
-                        codeTheme={codeTheme}
-                        codeBlockClass={codeBlockClass}
-                        codeHeaderClass={codeHeaderClass}
-                        codeHeaderTextClass={codeHeaderTextClass}
-                        codeLineNumberColor={codeLineNumberColor}
-                        appearance={appearance}
-                        isModernTheme={isModernTheme}
-                        isGlassTheme={isGlassTheme}
-                      />
-                    );
-                  }
+                  const { lang, code } = overlayCodeFence(part);
+                  return (
+                    <HighlightedCode
+                      key={i}
+                      code={code}
+                      lang={lang || 'python'}
+                      isLightTheme={isLightTheme}
+                      codeTheme={codeTheme}
+                      codeBlockClass={codeBlockClass}
+                      codeHeaderClass={codeHeaderClass}
+                      codeHeaderTextClass={codeHeaderTextClass}
+                      codeLineNumberColor={codeLineNumberColor}
+                      appearance={appearance}
+                      isModernTheme={isModernTheme}
+                      isGlassTheme={isGlassTheme}
+                    />
+                  );
                 }
                 // Regular text - Render Markdown
                 return (
