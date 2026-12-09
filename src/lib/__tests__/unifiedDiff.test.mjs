@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { highlightCode, codeHighlighterScript } from '../chatCodeHighlight.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,4 +53,17 @@ test('one patch can highlight different file types while keeping both kinds of c
   const companionHighlight = new Function(codeHighlighterScript + '\nreturn highlightCode;')();
   assert.equal(diffLinesHtml(multi, companionHighlight), html);
   assert.match(renderStreamingMarkdown('```diff\n' + multi + '\n```'), /hl-k">const<\/span>/);
+});
+
+test('plain code and diffs use the full overlay message column and code always exposes Copy', () => {
+  const overlay = readFileSync(new URL('../../components/NativelyInterface.tsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../../index.css', import.meta.url), 'utf8');
+  const header = overlay.slice(overlay.indexOf('const CodeBlockChrome'), overlay.indexOf('import React,'));
+  assert.match(header, /justify-between/);
+  assert.match(header, /copyText\(code\)/);
+  assert.match(header, /aria-label=\{copied \? t\('Copied'\) : t\('Copy code'\)\}/);
+  assert.doesNotMatch(header, /opacity-0|group-hover/);
+  assert.equal(overlay.match(/<CodeBlockChrome\b/g)?.length, 2);
+  assert.equal(overlay.match(/data-renderer="highlighted-code"/g)?.length, 2);
+  assert.match(css, /overlay-message-body:has\([^\n]*unified-diff[^\n]*highlighted-code[^\n]*\) \{\s*width: 100%;\s*max-width: 100%/);
 });

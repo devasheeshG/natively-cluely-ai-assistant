@@ -2915,7 +2915,7 @@ body {
 
 /* A diagram answer's row is full width (MessageRow); everything in it except
    the drawing keeps the 85% measure every other answer has. */
-.diagram-answer-parts > :not(.diagram-card, [data-renderer="unified-diff"]) {
+.diagram-answer-parts > :not(.diagram-card, [data-renderer="unified-diff"], [data-renderer="highlighted-code"]) {
   max-width: 85%;
 }
 
@@ -13415,8 +13415,8 @@ html[data-tooltips='off'] .t-tt {
 }
 
 
-/* Use the full message column once a patch appears, including streamed HTML. */
-.overlay-message-body:has([data-renderer="unified-diff"], .streaming-diff) {
+/* Code and diffs can use the full message column, including streamed HTML. */
+.overlay-message-body:has([data-renderer="unified-diff"], [data-renderer="highlighted-code"], .streaming-diff, pre > code) {
   width: 100%;
   max-width: 100%;
 }

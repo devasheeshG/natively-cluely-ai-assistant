@@ -175,13 +175,14 @@ const LANGUAGE_DISPLAY_NAMES: Record<string, string> = {
 const displayLanguageName = (lang: string): string =>
   LANGUAGE_DISPLAY_NAMES[lang] || (lang ? lang[0].toUpperCase() + lang.slice(1) : '');
 
-// Combined hover-reveal chrome for the headerless vivid-dark code block (see
-// HighlightedCode / StreamingHighlightedCode) — language name + copy button
-// as ONE capsule, not two independently absolute-positioned elements. The
-// split-position version (label at one offset, button at another) read as
-// disjointed floating chrome; grouping them into a single translucent
-// surface with one hover fade gives it a calmer, more cohesive feel.
-const CodeBlockChrome = ({ lang, code }: { lang: string; code: string }) => {
+// Shared header for finished code and open fences while an answer streams.
+const CodeBlockChrome = ({ lang, code, className, labelClass, style }: {
+  lang: string;
+  code: string;
+  className: string;
+  labelClass: string;
+  style?: React.CSSProperties;
+}) => {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -196,25 +197,16 @@ const CodeBlockChrome = ({ lang, code }: { lang: string; code: string }) => {
     }).catch(() => {});
   };
   return (
-    <div
-      className={`absolute top-2 right-2 z-10 flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg backdrop-blur-md opacity-0 group-hover/code:opacity-100 transition-[opacity,background-color] duration-150 ${
-        copied ? 'bg-emerald-500/15' : 'bg-black/55 hover:bg-black/70'
-      }`}
-    >
-      {lang && (
-        <span
-          className="ov-keep-color text-[10px] font-mono tracking-wide pointer-events-none"
-          style={{ '--ov-keep-color': VIVID_DARK_LINE_NUMBER_COLOR } as React.CSSProperties}
-        >
-          {displayLanguageName(lang)}
-        </span>
-      )}
+    <div className={`flex items-center justify-between gap-2 border-b px-3 py-1.5 ${className}`} style={style}>
+      <span className={`font-mono text-[10px] font-semibold uppercase tracking-widest ${labelClass}`}>
+        {displayLanguageName(lang) || 'Code'}
+      </span>
       <button
         type="button"
         onClick={handleCopy}
         title={copied ? t('Copied') : t('Copy code')}
         aria-label={copied ? t('Copied') : t('Copy code')}
-        className="relative w-5 h-5 flex items-center justify-center transition-transform duration-150 active:scale-95 text-white/70 hover:text-white/95"
+        className="relative flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[11px] overlay-text-secondary hover:bg-current/10 focus-visible:outline focus-visible:outline-1" data-copy-code=""
       >
         {/* #09 icon swap, the same one the answer cards' copy uses. CSS, not
             framer: this sits in a block that re-renders while an answer
@@ -233,6 +225,7 @@ const CodeBlockChrome = ({ lang, code }: { lang: string; code: string }) => {
             <Check className="w-3.5 h-3.5 text-emerald-400" strokeWidth={2.5} />
           </span>
         </span>
+        {copied ? t('Copied') : t('Copy')}
       </button>
     </div>
   );
@@ -778,7 +771,6 @@ interface HighlightedCodeProps {
   appearance: any;
   isModernTheme?: boolean;
   isGlassTheme?: boolean;
-  showCodeHeader: boolean;
 }
 
 const HighlightedCode = React.memo(
@@ -793,34 +785,23 @@ const HighlightedCode = React.memo(
     appearance,
     isModernTheme,
     isGlassTheme,
-    showCodeHeader,
   }: HighlightedCodeProps) {
     if (isUnifiedDiff(lang, code)) return <UnifiedDiffBlock code={code} className={codeBlockClass} />;
     const isSpecialTheme = isModernTheme || isGlassTheme;
     const resolved = mapLanguageForPrism(lang, code);
     return (
       <div
-        className={`relative group/code my-3 rounded-xl overflow-hidden border shadow-lg ${codeBlockClass}`}
+        className={`relative group/code my-3 w-full min-w-0 rounded-xl overflow-hidden border shadow-lg ${codeBlockClass}`}
+        data-renderer="highlighted-code"
         style={isSpecialTheme ? undefined : appearance.codeBlockStyle}
       >
-        {/* Minimalist Apple Header — hidden for the headerless vivid-dark
-            theme, which floats a hover-reveal language tag + copy button
-            over the code instead (see below). */}
-        {showCodeHeader && (
-          <div
-            className={`px-3 py-1.5 border-b ${codeHeaderClass}`}
-            style={isSpecialTheme ? undefined : appearance.codeHeaderStyle}
-          >
-            <span
-              className={`text-[10px] uppercase tracking-widest font-semibold font-mono ${codeHeaderTextClass}`}
-            >
-              {resolved || 'CODE'}
-            </span>
-          </div>
-        )}
-        {!showCodeHeader && (
-          <CodeBlockChrome lang={resolved} code={code} />
-        )}
+        <CodeBlockChrome
+          lang={resolved}
+          code={code}
+          className={codeHeaderClass}
+          labelClass={codeHeaderTextClass}
+          style={isSpecialTheme ? undefined : appearance.codeHeaderStyle}
+        />
         {/* No-wrap horizontal scroll: code line layout stays stable as the
                 canvas grows/shrinks. Without this, wrapped lines re-flow at every
                 spring tick, the block height jitters, and content below shifts.
@@ -857,8 +838,7 @@ const HighlightedCode = React.memo(
     prev.lang === next.lang &&
     prev.appearance === next.appearance &&
     prev.isModernTheme === next.isModernTheme &&
-    prev.isGlassTheme === next.isGlassTheme &&
-    prev.showCodeHeader === next.showCodeHeader,
+    prev.isGlassTheme === next.isGlassTheme,
 );
 
 // ── Streaming code block (fixes the "flicker" + "no reveal feel" complaints
@@ -975,7 +955,6 @@ export const StreamingHighlightedCode = React.memo(
     appearance,
     isModernTheme,
     isGlassTheme,
-    showCodeHeader,
   }: StreamingHighlightedCodeProps) {
     if (isUnifiedDiff(lang, code)) return <UnifiedDiffBlock code={code} className={codeBlockClass} />;
     const isSpecialTheme = isModernTheme || isGlassTheme;
@@ -983,24 +962,17 @@ export const StreamingHighlightedCode = React.memo(
     const { completedLines, partialLine } = splitStreamingCodeLines(code);
     return (
       <div
-        className={`relative group/code my-3 rounded-xl overflow-hidden border shadow-lg ${codeBlockClass}`}
+        className={`relative group/code my-3 w-full min-w-0 rounded-xl overflow-hidden border shadow-lg ${codeBlockClass}`}
+        data-renderer="highlighted-code"
         style={isSpecialTheme ? undefined : appearance.codeBlockStyle}
       >
-        {showCodeHeader && (
-          <div
-            className={`px-3 py-1.5 border-b ${codeHeaderClass}`}
-            style={isSpecialTheme ? undefined : appearance.codeHeaderStyle}
-          >
-            <span
-              className={`text-[10px] uppercase tracking-widest font-semibold font-mono ${codeHeaderTextClass}`}
-            >
-              {resolved || 'CODE'}
-            </span>
-          </div>
-        )}
-        {!showCodeHeader && (
-          <CodeBlockChrome lang={resolved} code={code} />
-        )}
+        <CodeBlockChrome
+          lang={resolved}
+          code={code}
+          className={codeHeaderClass}
+          labelClass={codeHeaderTextClass}
+          style={isSpecialTheme ? undefined : appearance.codeHeaderStyle}
+        />
         {/* Outer element scrolls; the padded inner element IS the scrolled
             content (matches HighlightedCode's single-element SyntaxHighlighter,
             whose own `padding` scrolls together with the code) so a
@@ -1049,8 +1021,7 @@ export const StreamingHighlightedCode = React.memo(
     prev.lang === next.lang &&
     prev.appearance === next.appearance &&
     prev.isModernTheme === next.isModernTheme &&
-    prev.isGlassTheme === next.isGlassTheme &&
-    prev.showCodeHeader === next.showCodeHeader,
+    prev.isGlassTheme === next.isGlassTheme,
 );
 
 // PERF: MessageRow renders one chat-message bubble. Module-scope + React.memo
@@ -2532,12 +2503,6 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   const useDarkCodeTheme = !isLightSurface;
   const codeTheme = useDarkCodeTheme ? vividDarkCodeTheme : oneLight;
   const codeLineNumberColor = useDarkCodeTheme ? VIVID_DARK_LINE_NUMBER_COLOR : 'rgba(24,24,24,0.4)';
-  // Header only shows for the light theme and the modern/glass interface
-  // themes (which already have their own header CSS via
-  // [data-interface-theme] variables) — the new vivid-black default dark
-  // theme drops the header row in favor of a floating hover-reveal language
-  // tag + copy button (see HighlightedCode / StreamingHighlightedCode).
-  const showCodeHeader = !useDarkCodeTheme || isModernTheme || isGlassTheme || isLavenderTheme;
   const appearance = useMemo(
     () =>
       isCssOwnedInterfaceTheme(interfaceTheme)
@@ -2612,7 +2577,6 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                 appearance={appearance}
                 isModernTheme={isModernTheme}
                 isGlassTheme={isGlassTheme}
-                showCodeHeader={showCodeHeader}
               />
             );
           }
@@ -10442,7 +10406,6 @@ Provide only the answer, nothing else.`;
                 appearance={appearance}
                 isModernTheme={isModernTheme}
                 isGlassTheme={isGlassTheme}
-                showCodeHeader={showCodeHeader}
               />
             );
           }
@@ -10460,7 +10423,6 @@ Provide only the answer, nothing else.`;
               appearance={appearance}
               isModernTheme={isModernTheme}
               isGlassTheme={isGlassTheme}
-              showCodeHeader={showCodeHeader}
             />
           );
         };
@@ -10588,9 +10550,7 @@ Provide only the answer, nothing else.`;
           // deliberate cross-fade instead of the hard, silent DOM swap the
           // "different layout before vs after" complaint was describing.
           <div className="w-full ai-response-card my-2.5 transition-opacity duration-200 relative group code-card-mount-in">
-            {/* Answer cards carry no copy button; the only copy action is
-                the code block's own (CodeBlockChrome, on the headerless dark
-                code theme). */}
+            {/* Each code block copies its own source. */}
             <div className={`space-y-2 text-[14.5px] leading-relaxed${hasDiagram ? ' diagram-answer-parts' : ''}`}>
               {renderedParts}
               {codeGistLine ? <div className="overlay-gist-chip">{codeGistLine}</div> : null}
@@ -10699,7 +10659,6 @@ Provide only the answer, nothing else.`;
                         appearance={appearance}
                         isModernTheme={isModernTheme}
                         isGlassTheme={isGlassTheme}
-                        showCodeHeader={showCodeHeader}
                       />
                     );
                   }

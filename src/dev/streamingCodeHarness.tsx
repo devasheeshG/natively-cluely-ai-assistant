@@ -161,7 +161,6 @@ function Harness() {
             appearance={FIXED_APPEARANCE}
             isModernTheme={false}
             isGlassTheme={false}
-            showCodeHeader={true}
           />
         </div>
       )}
