@@ -1,3 +1,4 @@
+import { isSpokenSavedLine } from './intelligence/savedTranscriptOrigin';
 import { PATCH_RESPONSE_GUIDANCE } from './llm/codingContract';
 import { curlUsesResponsesEndpoint, isOpenAiResponseTier, ULTRAFAST_ENDPOINT_ERROR } from '../src/lib/openAiResponseTier';
 // ipcHandlers.ts
@@ -255,6 +256,8 @@ interface DirectAssistRendererRequest {
   }>;
   transcript?: string;
   imagePaths?: string[];
+  acceptedAttachmentIndexes?: number[];
+  attachmentWarning?: string;
   requestedLanguage?: string;
   requestedFormat?: string;
   maxContextChars?: number;
@@ -267,8 +270,7 @@ interface DirectAssistIpcError {
 }
 
 const DIRECT_ASSIST_REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const DIRECT_ASSIST_MAX_CURRENT_REQUEST_CHARS = 100_000;
-const DIRECT_ASSIST_MAX_CONTEXT_FIELD_CHARS = 200_000;
+const DIRECT_ASSIST_REFERENCE_FILE_MAX_CHARS = 200_000;
 const DIRECT_ASSIST_MAX_HISTORY_TURNS = 64;
 const DIRECT_ASSIST_MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 const DIRECT_ASSIST_IMAGE_MIMES: Readonly<Record<string, string>> = Object.freeze({
@@ -2499,21 +2501,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         // Sync with IntelligenceManager so Follow-Up/Recap work
         const intelligenceManager = appState.getIntelligenceManager();
 
-        // 1. Add user question to context (as 'user')
-        // CRITICAL: Skip refinement check to prevent auto-triggering follow-up logic
-        // The user's manual question is a NEW input, not a refinement of previous answer.
-        intelligenceManager.addTranscript(
-          {
-            text: message,
-            speaker: 'user',
-            timestamp: Date.now(),
-            final: true,
-            origin: 'manual_chat',
-          },
-          true,
-        );
-
-        // 2. Add assistant response and set as last message
+        // Update the assistant context. The question goes to chat usage below.
         console.log(`[IPC] Updating IntelligenceManager with assistant message...`);
         intelligenceManager.addAssistantMessage(result, undefined, 'manual_chat');
         console.log(`[IPC] Updated IntelligenceManager.Last message`, {
@@ -2594,10 +2582,8 @@ export function initializeIpcHandlers(appState: AppState): void {
       // keep replies to typed chat only (SessionTracker.chatReply).
       //
       // The tag follows what was RECORDED, not the flag alone: it is set only
-      // when the question is already in the transcript as speech. If it had to
-      // be added here as a typed line (its STT final never landed), the reply
-      // stays a chat reply, so the pair is kept or dropped together instead of
-      // leaving a "typed" question with its answer removed.
+      // when the question is already in the transcript as speech. When its STT
+      // final never arrived, the exchange remains in chat only.
       let questionOnRecordAsSpeech = false;
       const forThisTurn = <T extends object>(decision: T | undefined): (T & { answersSpokenQuestion?: boolean }) | undefined =>
         questionOnRecordAsSpeech ? { ...(decision ?? ({} as T)), answersSpokenQuestion: true } : decision;
@@ -2616,7 +2602,12 @@ export function initializeIpcHandlers(appState: AppState): void {
         const llmHelper = appState.processingHelper.getLLMHelper();
 
         const senderId = event.sender.id;
-        if (isOverlaySender(appState, senderId) && Array.isArray(imagePaths)) appState.retainSentScreenshots?.(imagePaths);
+        const fromOverlay = isOverlaySender(appState, senderId);
+        const attachments = fromOverlay && imagePaths?.length ? validateCurrentChatImages(imagePaths) : undefined;
+        if (attachments) {
+          imagePaths = attachments.paths;
+          appState.retainSentScreenshots?.(imagePaths);
+        }
         // Which surface is asking (2026-09-29). The overlay's typed box and the
         // launcher's chat share this handler, which used to hardcode the reading
         // layout for both: an answer the user was about to say aloud mid-
@@ -2637,7 +2628,14 @@ export function initializeIpcHandlers(appState: AppState): void {
         // This question's id, before anything else of its stream (2026-11-06):
         // the overlay drops every desktop chat event until it arrives, as all of
         // them belong to older questions (isStaleDesktopChatEvent).
-        try { event.sender.send('gemini-stream-started', { streamId: myStreamId }); } catch { /* sender gone */ }
+        try { event.sender.send('gemini-stream-started', { streamId: myStreamId, attachmentWarning: attachments?.warning }); } catch { /* sender gone */ }
+        if (attachments?.warning) {
+          try { PhoneMirrorService.getInstance().publishAck('chat-attachments', attachments.warning); } catch { /* mirror only */ }
+          if (!imagePaths?.length) {
+            event.sender.send('gemini-stream-error', attachments.warning, { streamId: myStreamId });
+            return null;
+          }
+        }
         // The overlay cancels its own stream on session-reset, and modes:set-active
         // aborts every sender's, but the launcher's chat (GlobalChat /
         // MeetingChat fallback) is not cancelled at meeting stop. Its answer is
@@ -3703,7 +3701,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                   // The user/answer PAIR is the antecedent unit for follow-up
                   // referent resolution, so a truncated answer suppresses the
                   // whole pair — the user turn is still preserved in the
-                  // session transcript below.
+                  // chat history below.
                   _manualConversationMemory.record({
                     sessionId: String(senderId),
                     userMessage: String(message || ''),
@@ -3715,9 +3713,6 @@ export function initializeIpcHandlers(appState: AppState): void {
               } // end answer-side sinks
               try {
                 const im = appState.getIntelligenceManager();
-                if (!questionOnRecordAsSpeech) {
-                  im?.addTranscript?.({ text: String(message || ''), speaker: 'user', timestamp: Date.now(), final: true, origin: 'manual_chat' }, true);
-                }
                 if (!v3Truncated) im?.addAssistantMessage?.(finalText, forThisTurn(undefined), 'manual_chat');
                 // Usage too: ai_interactions ("usage" in Meeting Notes) is
                 // populated solely from SessionTracker's usage log at
@@ -3847,12 +3842,6 @@ export function initializeIpcHandlers(appState: AppState): void {
             // mic already stored is not stored again as typed chat.
             questionOnRecordAsSpeech = options?.liveQuestion === true
               && spokenLineAlreadyInTranscript(intelligenceManager.getCurrentMeetingTranscript(SPOKEN_DEDUPE_TAIL_LINES), message, Date.now());
-            if (!questionOnRecordAsSpeech) {
-              intelligenceManager.addTranscript(
-                { text: message, speaker: 'user', timestamp: Date.now(), final: true, origin: 'manual_chat' },
-                true,
-              );
-            }
             try {
               PhoneMirrorService.getInstance().publishUserMessage(String(myStreamId), message, { awaitingAnswer: true });
             } catch (_) {
@@ -3921,29 +3910,10 @@ export function initializeIpcHandlers(appState: AppState): void {
           console.warn('[IPC] Failed to capture pre-turn context:', ctxErr);
         }
 
-        // Now add USER message to IntelligenceManager (after context snapshot)
-        //
-        // …unless it is already there. The Answer button sends what the user
-        // just SAID (`liveQuestion`), and the mic's STT seam has already stored
-        // that line as speech. Re-adding it here wrote the same sentence a
-        // second time, as typed chat: a live session's transcript had "Name."
-        // twice, 1.7 s apart (2026-10-04), and notes and search both read the
-        // duplicate. Checked against the transcript rather than assumed from
-        // the flag, so a question whose STT final never landed is still kept.
+        // Preserve speech provenance for the assistant reply when the mic
+        // already recorded the question. Typed chat goes to chat history only.
         questionOnRecordAsSpeech = options?.liveQuestion === true
           && spokenLineAlreadyInTranscript(intelligenceManager.getCurrentMeetingTranscript(SPOKEN_DEDUPE_TAIL_LINES), message, Date.now());
-        if (!questionOnRecordAsSpeech) {
-          intelligenceManager.addTranscript(
-            {
-              text: message,
-              speaker: 'user',
-              timestamp: Date.now(),
-              final: true,
-              origin: 'manual_chat',
-            },
-            true,
-          );
-        }
 
         // Mirror to phone (no-op if PhoneMirrorService isn't running). Already
         // published if the V3 path ran first and fell through; published once.
@@ -8058,7 +8028,6 @@ export function initializeIpcHandlers(appState: AppState): void {
   }): void {
     const { event, senderId, streamId, message, reply, imagePaths } = turn;
     const im = appState.getIntelligenceManager();
-    im?.addTranscript?.({ text: message, speaker: 'user', timestamp: Date.now(), final: true, origin: 'manual_chat' }, true);
     try { PhoneMirrorService.getInstance().publishUserMessage(String(streamId), message, { awaitingAnswer: true }); } catch { /* mirror only */ }
     // A newer chat stream may have taken over; same guard as the legacy probe.
     if (_chatStreamsBySender.get(senderId)?.streamId !== streamId) {
@@ -8547,15 +8516,16 @@ export function initializeIpcHandlers(appState: AppState): void {
       typeof import('./context-intelligence/question/conversation-state-store');
     const { hasOnDeviceScreenText } = require('./context-intelligence/question/on-device-screen') as
       typeof import('./context-intelligence/question/on-device-screen');
-    const paths = getConversationState(conversationKey)?.turns?.flatMap(turn =>
+    const recorded = getConversationState(conversationKey)?.turns?.flatMap(turn =>
       hasOnDeviceScreenText(turn.screen) ? [] : turn.imagePaths ?? [],
-    );
-    if (!paths?.length) return undefined;
+    ) ?? [];
+    const paths = [...recorded, ...(appState.getResumedCapturePaths?.() ?? [])];
+    if (!paths.length) return undefined;
     const root = app.getPath('userData');
     try {
       const canonicalRoot = fs.realpathSync.native(root);
       return [...new Set(paths)].flatMap(file => {
-        const validated = resolveDirectAssistImagePath(file, root, canonicalRoot);
+        const validated = resolveDirectAssistImagePath(file, canonicalRoot);
         return validated.ok ? [validated.canonicalPath] : [];
       });
     } catch {
@@ -8644,7 +8614,6 @@ export function initializeIpcHandlers(appState: AppState): void {
    */
   const resolveDirectAssistImagePath = (
     rendererPath: string,
-    userDataDir: string,
     canonicalUserDataDir: string,
   ): { ok: true; canonicalPath: string } | { ok: false; rejection: string } => {
     const { validateImagePath } = require('./utils/curlUtils') as typeof import('./utils/curlUtils');
@@ -8656,11 +8625,11 @@ export function initializeIpcHandlers(appState: AppState): void {
       const pathToRead = archived ?? rendererPath;
       const canonicalPath = fs.realpathSync.native(pathToRead);
       if (!isDirectAssistCanonicalPathInsideRoot(canonicalUserDataDir, canonicalPath)) {
-        return { ok: false, rejection: 'An image attachment was rejected.' };
+        return { ok: false, rejection: 'An image is outside the app’s attachment storage.' };
       }
-      const validation = validateImagePath(pathToRead, userDataDir);
+      const validation = validateImagePath(canonicalPath, canonicalUserDataDir);
       if (!validation.isValid) {
-        return { ok: false, rejection: 'An image attachment was rejected.' };
+        return { ok: false, rejection: 'An image path failed validation.' };
       }
       const stat = fs.statSync(canonicalPath);
       if (!stat.isFile() || stat.size <= 0 || stat.size > DIRECT_ASSIST_MAX_IMAGE_BYTES) {
@@ -8678,6 +8647,32 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { ok: false, rejection: 'An image attachment is unavailable.' };
     }
   };
+
+  function validateCurrentChatImages(files: readonly string[], root?: string | null) {
+    if (root === undefined) {
+      try { root = fs.realpathSync.native(app.getPath('userData')); }
+      catch { root = null; }
+    }
+    const paths: string[] = [];
+    const indexes: number[] = [];
+    const rejections = new Set<string>();
+    const canonicalRoot = root;
+    files.forEach((file, index) => {
+      const result = canonicalRoot ? resolveDirectAssistImagePath(file, canonicalRoot) : null;
+      if (result?.ok) {
+        paths.push(result.canonicalPath);
+        indexes.push(index);
+      } else {
+        rejections.add(result?.rejection ?? 'The app attachment directory is unavailable.');
+      }
+    });
+    const skipped = files.length - paths.length;
+    return {
+      paths,
+      indexes,
+      warning: skipped ? `${skipped} screenshot(s) skipped. ${[...rejections].join(' ')}` : undefined,
+    };
+  }
 
   const normalizeDirectAssistRequest = (
     raw: unknown,
@@ -8701,16 +8696,10 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (
       typeof candidate.currentRequest !== 'string'
       || candidate.currentRequest.trim().length === 0
-      || candidate.currentRequest.length > DIRECT_ASSIST_MAX_CURRENT_REQUEST_CHARS
     ) {
       return {
         requestId,
-        error: directAssistError(
-          candidate.currentRequest && String(candidate.currentRequest).length > DIRECT_ASSIST_MAX_CURRENT_REQUEST_CHARS
-            ? 'CONTEXT_TOO_LARGE'
-            : 'INVALID_REQUEST',
-          'The current Direct Assist request is missing or too large.',
-        ),
+        error: directAssistError('INVALID_REQUEST', 'The current Direct Assist request is missing.'),
       };
     }
 
@@ -8728,15 +8717,6 @@ export function initializeIpcHandlers(appState: AppState): void {
         return {
           requestId,
           error: directAssistError('INVALID_REQUEST', `Direct Assist field "${key}" is invalid.`),
-        };
-      }
-    }
-    for (const key of ['manualContext', 'referenceContext', 'transcript'] as const) {
-      const value = candidate[key] as string | undefined;
-      if (value && value.length > DIRECT_ASSIST_MAX_CONTEXT_FIELD_CHARS) {
-        return {
-          requestId,
-          error: directAssistError('CONTEXT_TOO_LARGE', `Direct Assist field "${key}" is too large.`),
         };
       }
     }
@@ -8804,7 +8784,6 @@ export function initializeIpcHandlers(appState: AppState): void {
         return { requestId, error: directAssistError('INVALID_REQUEST', 'Direct Assist history is invalid.') };
       }
       const rawTurns: { role: 'user' | 'assistant'; content: string; imagePaths: string[] }[] = [];
-      let historyChars = 0;
       for (const rawTurn of candidate.history) {
         if (
           !rawTurn
@@ -8813,10 +8792,6 @@ export function initializeIpcHandlers(appState: AppState): void {
           || typeof (rawTurn as any).content !== 'string'
         ) {
           return { requestId, error: directAssistError('INVALID_REQUEST', 'Direct Assist history contains an invalid turn.') };
-        }
-        historyChars += (rawTurn as any).content.length;
-        if (historyChars > DIRECT_ASSIST_MAX_CONTEXT_FIELD_CHARS) {
-          return { requestId, error: directAssistError('CONTEXT_TOO_LARGE', 'Direct Assist history is too large.') };
         }
         const rawImagePaths = (rawTurn as any).imagePaths;
         if (rawImagePaths !== undefined) {
@@ -8840,7 +8815,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         for (const file of turn.imagePaths) {
           if (validated.has(file)) continue;
           const root = getCanonicalUserDataDir();
-          const resolved = root && resolveDirectAssistImagePath(file, userDataDir, root);
+          const resolved = root && resolveDirectAssistImagePath(file, root);
           validated.set(file, resolved && resolved.ok ? resolved.canonicalPath : null);
         }
       }
@@ -8879,26 +8854,23 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
 
     let imagePaths: string[] | undefined;
+    let acceptedAttachmentIndexes: number[] | undefined;
+    let attachmentWarning: string | undefined;
     if (candidate.imagePaths !== undefined) {
-      if (
-        !Array.isArray(candidate.imagePaths)
-        || candidate.imagePaths.some((value) => typeof value !== 'string' || value.trim().length === 0)
-      ) {
+      if (!Array.isArray(candidate.imagePaths)
+          || candidate.imagePaths.some(value => typeof value !== 'string' || !value.trim())) {
         return { requestId, error: directAssistError('INVALID_ATTACHMENT', 'Image attachment payload is invalid.') };
       }
-      const canonicalUserDataDir = getCanonicalUserDataDir();
-      if (!canonicalUserDataDir) {
-        return { requestId, error: directAssistError('INVALID_ATTACHMENT', 'The app attachment directory is unavailable.') };
-      }
-      imagePaths = [];
-      for (const rendererPath of candidate.imagePaths as string[]) {
-        const resolved = resolveDirectAssistImagePath(rendererPath, userDataDir, canonicalUserDataDir);
-        if (!resolved.ok) {
-          return { requestId, error: directAssistError('INVALID_ATTACHMENT', resolved.rejection) };
+      if (candidate.imagePaths.length) {
+        const validated = validateCurrentChatImages(candidate.imagePaths, getCanonicalUserDataDir());
+        if (!validated.paths.length) {
+          return { requestId, error: directAssistError('INVALID_ATTACHMENT', validated.warning ?? 'No screenshots are available.') };
         }
-        imagePaths.push(resolved.canonicalPath);
+        imagePaths = validated.paths;
+        acceptedAttachmentIndexes = validated.indexes;
+        attachmentWarning = validated.warning;
+        Object.freeze(imagePaths);
       }
-      Object.freeze(imagePaths);
     }
 
     let maxContextChars: number | undefined;
@@ -8925,6 +8897,8 @@ export function initializeIpcHandlers(appState: AppState): void {
       history,
       transcript: candidate.transcript as string | undefined,
       imagePaths,
+      acceptedAttachmentIndexes,
+      attachmentWarning,
       requestedLanguage: candidate.requestedLanguage as string | undefined,
       requestedFormat: candidate.requestedFormat as string | undefined,
       maxContextChars,
@@ -9147,7 +9121,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           const content = typeof file?.content === 'string' ? file.content : '';
           return {
             fileName: typeof file?.fileName === 'string' ? file.fileName : 'reference file',
-            content: content.slice(0, DIRECT_ASSIST_MAX_CONTEXT_FIELD_CHARS),
+            content: content.slice(0, DIRECT_ASSIST_REFERENCE_FILE_MAX_CHARS),
             // The TRUNCATED notice quotes this, so it has to be the size on
             // disk. Reporting the sliced length would tell the model a 590 KB
             // attachment was 200 000 characters — understating what is missing,
@@ -9240,7 +9214,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           const canCarry = allowScreens && !privateScreen;
           const paths = turn.imagePaths?.length && canCarry && canonicalRoot
             ? (turn.imagePaths ?? []).flatMap(file => {
-              const validation = resolveDirectAssistImagePath(file, userData, canonicalRoot!);
+              const validation = resolveDirectAssistImagePath(file, canonicalRoot!);
               return validation.ok ? [validation.canonicalPath] : [];
             })
             : canCarry ? local?.imagePaths : undefined;
@@ -9253,6 +9227,13 @@ export function initializeIpcHandlers(appState: AppState): void {
           ];
         });
         history.splice(0, history.length, ...sharedHistory);
+      }
+      if (allowScreens && settings.getScreenUnderstandingMode() !== 'private_vision') {
+        const captures = appState.getResumedCapturePaths?.() ?? [];
+        if (captures.length) {
+          const { paths } = validateCurrentChatImages(captures);
+          if (paths.length) history.unshift({ role: 'user', content: 'Screenshots saved in this chat before it resumed.', imagePaths: paths });
+        }
       }
     }
     if (meetingIntelligence) {
@@ -9323,7 +9304,14 @@ export function initializeIpcHandlers(appState: AppState): void {
           if (streamEvent.type === 'start') {
             if (startSent) throw new Error('duplicate_start');
             startSent = true;
-            sendDirectAssistEventAndMirror(event.sender, streamEvent);
+            if (request.attachmentWarning) {
+              try { PhoneMirrorService.getInstance().publishAck('chat-attachments', request.attachmentWarning); } catch { /* mirror only */ }
+            }
+            sendDirectAssistEventAndMirror(event.sender, {
+              ...streamEvent,
+              acceptedAttachmentIndexes: request.acceptedAttachmentIndexes,
+              attachmentWarning: request.attachmentWarning,
+            });
             continue;
           }
           if (streamEvent.type === 'delta') {
@@ -15369,7 +15357,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (!details) return details;
     const store = new ChatAttachmentStore(app.getPath('userData'));
     const owner = chatAttachmentOwner(id);
-    return { ...details, usage: details.usage && usageWithUnsentAttachments(details.usage).map(entry => {
+    return { ...details, transcript: details.transcript?.filter(isSpokenSavedLine), usage: details.usage && usageWithUnsentAttachments(details.usage).map(entry => {
       const availableIds = (entry.attachmentIds ?? []).filter(attachmentId => store.resolve(owner, attachmentId) !== null);
       return {
         ...entry,
@@ -15881,45 +15869,19 @@ export function initializeIpcHandlers(appState: AppState): void {
           }
         }
 
-        const validatedImagePaths: string[] | undefined = imagePaths?.length ? [] : undefined;
-
-        // SECURITY (P0): Validate image paths if provided from renderer
-        if (imagePaths && imagePaths.length > 0) {
-          if (
-            !Array.isArray(imagePaths) ||
-            imagePaths.some(
-              (imagePath) => typeof imagePath !== 'string' || imagePath.trim().length === 0,
-            )
-          ) {
-            console.warn('[IPC] generate-what-to-say: malformed image path payload rejected');
-            return {
-              answer: null,
-              question: question || 'unknown',
-              screenContextStatus,
-              error: 'Invalid image path payload',
-            };
+        if (imagePaths !== undefined && (!Array.isArray(imagePaths)
+            || imagePaths.some(file => typeof file !== 'string' || !file.trim()))) {
+          return { answer: null, question: question || 'unknown', screenContextStatus, error: 'Invalid image path payload' };
+        }
+        const attachments = imagePaths?.length ? validateCurrentChatImages(imagePaths) : undefined;
+        const validatedImagePaths = attachments?.paths;
+        if (attachments?.warning) {
+          try { PhoneMirrorService.getInstance().publishAck('chat-attachments', attachments.warning); } catch { /* mirror only */ }
+          if (!validatedImagePaths?.length) {
+            return { answer: null, question: question || 'unknown', screenContextStatus, error: attachments.warning };
           }
-
-          const { app } = require('electron');
-          const { validateImagePath } = require('./utils/curlUtils');
-          const userDataDir = app.getPath('userData');
-
-          for (const imagePath of imagePaths) {
-            const validation = validateImagePath(imagePath, userDataDir);
-            if (!validation.isValid) {
-              console.warn(
-                `[IPC] generate-what-to-say: invalid image path rejected: ${validation.reason}`,
-              );
-              return {
-                answer: null,
-                question: question || 'unknown',
-                screenContextStatus,
-                error: `Invalid image path: ${validation.reason}`,
-              };
-            }
-            validatedImagePaths!.push(imagePath);
-          }
-
+        }
+        if (validatedImagePaths?.length) {
           appState.retainSentScreenshots?.(validatedImagePaths);
           // Vision-first: run the ScreenUnderstandingService so the image is hashed, optimized,
           // and routed through the vision provider fallback chain. The structured result becomes
@@ -16179,6 +16141,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           visionModelUsed,
           visionAttempts,
           visionFailureReason,
+          attachmentWarning: attachments?.warning,
           imageCount: validatedImagePaths?.length || 0,
           usedImageInput: Boolean(validatedImagePaths?.length),
           // #647 Problem A: the screenshot answer came back as an assessment
@@ -20451,11 +20414,6 @@ export function initializeIpcHandlers(appState: AppState): void {
         }
       }
 
-      intelligenceManager.addTranscript(
-        { text: message, speaker: 'user', timestamp: Date.now(), final: true, origin: 'manual_chat' },
-        true,
-      );
-
       try {
         phoneMirror.publishUserMessage(String(myStreamId), message);
       } catch (_) {}
@@ -20598,11 +20556,11 @@ export function initializeIpcHandlers(appState: AppState): void {
         // typed chat, which passes its attachments the same way.
         const phoneImagePaths = (() => {
           try {
-            const { validateImagePath } = require('./utils/curlUtils');
-            const userDataDir = require('electron').app.getPath('userData');
             const phonePhotos = appState.takePhoneChatImages();
             const paths = overlayTrayLive ? phoneMirror.getAttachmentPaths() : phonePhotos;
-            return [...new Set(paths)].filter((p: string) => validateImagePath(p, userDataDir).isValid);
+            const validated = validateCurrentChatImages([...new Set(paths)]);
+            if (validated.warning) phoneMirror.publishAck('chat-attachments', validated.warning);
+            return validated.paths;
           } catch {
             return [] as string[];
           }

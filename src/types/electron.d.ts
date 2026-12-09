@@ -99,7 +99,7 @@ export interface DirectAssistError {
 }
 
 export type DirectAssistEvent =
-  | { type: 'start'; requestId: string; provider: string; model: string; trimmedFields: string[]; shortenedFields: string[] }
+  | { type: 'start'; requestId: string; provider: string; model: string; trimmedFields: string[]; shortenedFields: string[]; acceptedAttachmentIndexes?: number[]; attachmentWarning?: string }
   | { type: 'delta'; requestId: string; sequence: number; text: string }
   | {
       type: 'provider_switch'
@@ -522,6 +522,7 @@ export interface ElectronAPI {
     visionModelUsed?: string;
     visionAttempts?: number;
     visionFailureReason?: 'no_vision_provider' | 'all_vision_failed' | 'privacy_blocked' | 'scope_blocked' | 'provider_timeout';
+    attachmentWarning?: string;
     imageCount?: number;
     usedImageInput?: boolean;
     /** #647 Problem A: the screenshot answer was an assessment refusal that was retried with the capture cropped to the browser's page area. */
@@ -945,7 +946,7 @@ export interface ElectronAPI {
   streamGeminiChat: (message: string, imagePaths?: string[], context?: string, options?: { skipSystemPrompt?: boolean, ignoreKnowledgeMode?: boolean, liveQuestion?: boolean }) => Promise<void>
   onGeminiStreamToken: (callback: (token: string, meta?: { streamId?: number }) => void) => () => void
   onGeminiStreamDone: (callback: (data?: { finalText?: string; streamId?: number; incomplete?: boolean; incompleteReason?: string }) => void) => () => void
-  onGeminiStreamStarted: (callback: (data: { streamId: number }) => void) => () => void
+  onGeminiStreamStarted: (callback: (data: { streamId: number; attachmentWarning?: string }) => void) => () => void
   onGeminiStreamError: (callback: (error: string, meta?: { streamId?: number | null; source?: string }) => void) => () => void;
 
   // NOTE: onSkillsChanged broadcast subscription was removed. Skills are

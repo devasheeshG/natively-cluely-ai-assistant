@@ -5,7 +5,7 @@
 // (src/lib/speakerMerge.ts). Same name = one person on the Speakers row.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { joinSpeakers, mergeOffers, renameSpeaker, speakerChips } from '../speakerMerge.ts';
+import { joinSpeakers, mergeOffers, renameSpeaker, speakerChips, transcriptSpeakerId, transcriptSpeakerLabels } from '../speakerMerge.ts';
 
 const merges = [{ id: 'speaker_3', candidates: ['speaker_2'] }];
 
@@ -37,4 +37,14 @@ test('a voice the user named themselves is not offered anything; the user is nev
     assert.deepEqual(mergeOffers({ id: 'speaker_3', ids: ['speaker_3'] }, undefined, {}), []);
     assert.deepEqual(speakerChips(['me', 'speaker_2'], { me: 'Evin', speaker_2: 'evin' }).length, 2);
     assert.deepEqual(joinSpeakers({ a: 'x' }, { id: 'b', ids: ['b'] }, { id: 'a', ids: ['a'] }, ' '), { a: 'x' }, 'no name: no change');
+});
+
+test('the chip and stored transcript use the same stable ID, including an older name-based edit', () => {
+    const lines = [{ speaker: 'Original name', speakerId: 'speaker_2' }, { speaker: 'Interviewer', speakerId: 'speaker_3' }];
+    const ids = lines.map(line => transcriptSpeakerId(line.speaker, line.speakerId));
+    const labels = transcriptSpeakerLabels(lines, { speaker_2: 'Original name', original_name: 'Mayank' });
+    assert.deepEqual(labels, { speaker_2: 'Mayank' });
+    const next = renameSpeaker(labels, speakerChips(ids, labels)[0], 'Mang');
+    assert.deepEqual(ids.map(id => next[id]), ['Mang', undefined]);
+    assert.equal(transcriptSpeakerId('Interviewer'), 'speaker_1');
 });

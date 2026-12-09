@@ -45,7 +45,7 @@ export class SpeakerLabelService {
   listSpeakers(transcript: TranscriptSegment[], labels?: SpeakerLabelMap): SpeakerInfo[] {
     const counts = new Map<string, number>();
     for (const seg of (Array.isArray(transcript) ? transcript : [])) {
-      const { speakerId } = canonicalSpeaker(seg.speaker);
+      const speakerId = seg.speakerId || canonicalSpeaker(seg.speaker).speakerId;
       counts.set(speakerId, (counts.get(speakerId) || 0) + 1);
     }
     // Stable order: me first, then speaker_N ascending, then named, then unknown last.
@@ -72,7 +72,7 @@ export class SpeakerLabelService {
   applyLabels(transcript: TranscriptSegment[], labels?: SpeakerLabelMap): TranscriptSegment[] {
     if (!labels || Object.keys(labels).length === 0) return transcript;
     return (Array.isArray(transcript) ? transcript : []).map(seg => {
-      const { speakerId } = canonicalSpeaker(seg.speaker);
+      const speakerId = seg.speakerId || canonicalSpeaker(seg.speaker).speakerId;
       const renamed = labels[speakerId];
       if (renamed && renamed.trim()) return { ...seg, speaker: renamed.trim() };
       return seg;

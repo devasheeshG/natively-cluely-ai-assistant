@@ -7332,6 +7332,11 @@ export class AppState {
   }
 
   private resumedChatImageDir: string | null = null;
+  private resumedCapturePaths: string[] = [];
+
+  public getResumedCapturePaths(): readonly string[] {
+    return this.resumedCapturePaths;
+  }
 
   /** Materialize the previews for Direct Assist's existing image-path boundary. */
   private async materializeResumedChatImages(meetingId: string, entries: ResumedChatEntry[]): Promise<ResumedChatEntry[]> {
@@ -7363,6 +7368,7 @@ export class AppState {
   }
 
   public clearResumedChatImages(): void {
+    this.resumedCapturePaths = [];
     if (!this.resumedChatImageDir) return;
     const dir = this.resumedChatImageDir;
     this.resumedChatImageDir = null;
@@ -7640,6 +7646,7 @@ export class AppState {
     // and without one every meeting shared one history — 2026-09-24).
     const meetingConversationId = `conv_${resumeBase?.meetingId ?? crypto.randomUUID()}`;
     this.intelligenceManager.beginMeetingConversation(meetingConversationId);
+    this.resumedCapturePaths = resumedChat.flatMap(entry => entry.type === 'screenshot' ? entry.imagePaths ?? [] : []);
     if (resumedChat.length > 0) {
       try {
         const { recordAnswerSummary } = require('./context-intelligence/question/conversation-state-store') as typeof import('./context-intelligence/question/conversation-state-store');
@@ -8292,6 +8299,7 @@ export class AppState {
 
         // 3. Snapshot transcript + persist placeholder + queue title/summary LLM.
         //    intelligenceManager.stopMeeting itself runs LLM in background.
+        this.retainSentScreenshots(this.getScreenshotQueue());
         const stopResult = await this.intelligenceManager.stopMeeting();
         this.screenshotHelper.clearQueues();
         const meetingId = stopResult?.meetingId ?? null;
@@ -11666,6 +11674,7 @@ if (process.env.THINKING_MATRIX === '1') {
     flush: (endedBy) => {
       // Notes typed after a meeting ended reach that meeting's copy too.
       try { appState.getLiveNotes().flushEndedSave(); } catch { /* best effort */ }
+      appState.retainSentScreenshots(appState.getScreenshotQueue());
       return appState.getIntelligenceManager().flushLiveMeeting(endedBy);
     },
   });

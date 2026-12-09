@@ -12598,6 +12598,10 @@ html[data-platform="linux"][data-window="launcher"] body {
   background: color-mix(in srgb, var(--accent-primary) 32%, transparent);
   border-radius: 2px;
 }
+.nat-caret-mirror.is-multiline {
+  display: block;
+  tab-size: 8;
+}
 .nat-caret {
   flex: none;
   display: inline-block;

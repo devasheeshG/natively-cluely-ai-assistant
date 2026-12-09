@@ -112,6 +112,23 @@ describe('phone actions reach the desktop', () => {
     assert.deepEqual(received, sent);
   });
 
+  test('a long multiline paste reaches the desktop unchanged', async () => {
+    const info = await svc.start({ exposeOnLan: false, persist: false });
+    const ws = new WS(`ws://127.0.0.1:${info.port}/ws?t=${encodeURIComponent(info.token)}`);
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+    const message = '    first line\n' + '+\tcontext with Unicode ✓ and JSON escapes "\\"\n'.repeat(5000) + '\n    last line\n';
+    const received = [];
+    const off = svc.onPhoneCommand(cmd => { if (cmd.type === 'chat') received.push(cmd.message); });
+    try {
+      ws.send(JSON.stringify({ type: 'chat', message }));
+      for (let i = 0; i < 50 && !received.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+      assert.deepEqual(received, [message]);
+    } finally {
+      ws.close();
+      off?.();
+    }
+  });
+
   test('malformed action names are still refused', async () => {
     const info = await svc.start({ exposeOnLan: false, persist: false });
     const received = [];

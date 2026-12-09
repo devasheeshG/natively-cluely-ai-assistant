@@ -34,3 +34,10 @@ export function diffLinesHtml(text) {
     return '<span class="diff-line diff-' + line.kind + '">' + escaped + '</span>';
   }).join('\n');
 }
+
+/** Recognize an ordinary pasted patch or one wrapped in a Markdown fence. */
+export function pastedDiff(text) {
+  const fence = /^[ \t]*(`{3,}|~{3,})(diff|patch|udiff)[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\1[ \t]*$/im.exec(text);
+  if (fence) return fence[3];
+  return !/^[ \t]*(?:`{3,}|~{3,})/m.test(text) && isUnifiedDiff('', text) ? text : null;
+}

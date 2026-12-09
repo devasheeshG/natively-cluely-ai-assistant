@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { transformSync } from 'esbuild';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -169,11 +170,10 @@ test('an unresolved text-prefix skill guess falls back to plain text instead of 
 });
 
 test('attachments and captured page data are validated before Direct Assist dispatch', () => {
-  assert.match(ipc, /const DIRECT_ASSIST_HISTORY_IMAGES = 5/);
-  assert.doesNotMatch(ipc, /candidate\.imagePaths\.length > DIRECT_ASSIST/);
-  assert.match(ipc, /validateImagePath\(rendererPath, userDataDir\)/);
+  assert.doesNotMatch(normalizeBlock, /candidate\.currentRequest\.length|candidate\.imagePaths\.length > DIRECT_ASSIST/);
+  assert.match(ipc, /validateImagePath\(canonicalPath, canonicalUserDataDir\)/);
   assert.match(ipc, /fs\.realpathSync\.native\(userDataDir\)/);
-  assert.match(ipc, /fs\.realpathSync\.native\(rendererPath\)/);
+  assert.match(ipc, /fs\.realpathSync\.native\(pathToRead\)/);
   assert.match(ipc, /isDirectAssistCanonicalPathInsideRoot\(canonicalUserDataDir, canonicalPath\)/);
   assert.match(ipc, /stat\.isFile\(\)/);
   assert.match(ipc, /DIRECT_ASSIST_MAX_IMAGE_BYTES/);
@@ -217,9 +217,9 @@ test('canonical containment rejects a symlink or junction that escapes userData'
     assert.match(helper, /!relative\.startsWith\(`\.\.\$\{path\.sep\}`\)/);
     assert.match(helper, /!path\.isAbsolute\(relative\)/);
 
-    const canonicalizeAt = ipc.indexOf('fs.realpathSync.native(rendererPath)');
+    const canonicalizeAt = ipc.indexOf('fs.realpathSync.native(pathToRead)');
     const containmentAt = ipc.indexOf('isDirectAssistCanonicalPathInsideRoot(canonicalUserDataDir, canonicalPath)');
-    const sharedValidationAt = ipc.indexOf('validateImagePath(rendererPath, userDataDir)', containmentAt);
+    const sharedValidationAt = ipc.indexOf('validateImagePath(canonicalPath, canonicalUserDataDir)', containmentAt);
     assert.ok(canonicalizeAt >= 0 && canonicalizeAt < containmentAt);
     assert.ok(containmentAt < sharedValidationAt, 'canonical containment must run before trusting the shared validator');
   } finally {
@@ -274,37 +274,38 @@ test('referenceContext and meetingTranscript are always server-populated, ignori
   // main slices each file before handing it over, so it has to carry the size
   // it sliced FROM — otherwise the TRUNCATED notice understates what is missing.
   assert.match(streamBlock, /totalChars: content\.length/);
-  assert.match(streamBlock, /getFormattedSpeech\?\.\(SPEECH_WINDOW_SECONDS\)/);
+  assert.match(streamBlock, /getFormattedSpeech\?\.\(Number\.POSITIVE_INFINITY\)/);
   assert.match(streamBlock, /\n\s*meetingTranscript,\n/);
 });
 
-test('history attachments are validated by the SAME boundary, but a missing one is skipped instead of rejecting the turn', () => {
-  // One resolver, so the containment rules can never diverge between the
-  // current turn's attachments and the ones carried from earlier turns.
-  const resolverStart = ipc.indexOf('const resolveDirectAssistImagePath =');
-  assert.ok(resolverStart >= 0, 'the shared attachment resolver must exist');
-  const resolverEnd = ipc.indexOf('const normalizeDirectAssistRequest =', resolverStart);
-  const resolver = ipc.slice(resolverStart, resolverEnd);
-  assert.match(resolver, /fs\.realpathSync\.native\(rendererPath\)/);
-  assert.match(resolver, /isDirectAssistCanonicalPathInsideRoot\(canonicalUserDataDir, canonicalPath\)/);
-  assert.match(resolver, /validateImagePath\(rendererPath, userDataDir\)/);
-  assert.match(resolver, /sniffDirectAssistImage\(canonicalPath\)/);
-
-  // The current turn still fails the whole request on a bad attachment...
-  assert.match(
-    normalizeBlock,
-    /resolveDirectAssistImagePath\(rendererPath, userDataDir, canonicalUserDataDir\)[\s\S]{0,200}?if \(!resolved\.ok\)[\s\S]{0,120}?directAssistError\('INVALID_ATTACHMENT', resolved\.rejection\)/,
+test('the deployed validator keeps a valid screenshot when a second attachment has disappeared', () => {
+  const include = (start, end) => ipc.slice(ipc.indexOf(start), ipc.indexOf(end, ipc.indexOf(start)));
+  const source = [
+    include('const DIRECT_ASSIST_MAX_IMAGE_BYTES', '/**'),
+    include('function isDirectAssistCanonicalPathInsideRoot', '// Generic tokens'),
+    include('const sniffDirectAssistImage =', 'const normalizeDirectAssistRequest ='),
+    'return validateCurrentChatImages;',
+  ].join('\n');
+  const { code } = transformSync('function fixture() {\n' + source + '\n}', { loader: 'ts', target: 'node22' });
+  const canonCalls = [];
+  const validate = new Function('fs', 'path', 'Buffer', 'appState', 'require', code + '\nreturn fixture();')(
+    fs, path, Buffer, { getIntelligenceManager: () => undefined },
+    () => ({ validateImagePath(file, root) { canonCalls.push([file, root]); return { isValid: true }; } }),
   );
-  // ...while a carried one is recorded as absent. An evicted screenshot is the
-  // EXPECTED case (ScreenshotHelper unlinks past its 5-deep queue), so failing
-  // the request would make follow-up questions worse, not safer.
-  assert.match(normalizeBlock, /validated\.set\(rendererPath, resolved\.ok \? resolved\.canonicalPath : null\)/);
-  assert.match(normalizeBlock, /imageCount: turn\.imagePaths\.length/);
-
-  // Bounded sync IO: main must not walk 64 turns x 5 images of realpath +
-  // stat + header read when only DIRECT_ASSIST_MAX_IMAGES can be dispatched.
-  assert.match(normalizeBlock, /let validationBudget = Math\.max\(latestUntranscribed\?\.imagePaths\.length \?\? 0, DIRECT_ASSIST_HISTORY_IMAGES - \(/);
-  assert.match(normalizeBlock, /for \(let i = rawTurns\.length - 1; i >= 0 && validationBudget > 0; i -= 1\)/);
+  const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'natively-chat-images-'));
+  try {
+    const valid = path.join(storage, 'kept.png');
+    fs.writeFileSync(valid, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const canonicalRoot = fs.realpathSync.native(storage);
+    const canonicalImage = fs.realpathSync.native(valid);
+    const result = validate([path.join(storage, 'gone.png'), valid], canonicalRoot);
+    assert.deepEqual(result.paths, [canonicalImage]);
+    assert.deepEqual(result.indexes, [1]);
+    assert.match(result.warning, /1 screenshot.*unavailable/);
+    assert.deepEqual(canonCalls, [[canonicalImage, canonicalRoot]]);
+  } finally {
+    fs.rmSync(storage, { recursive: true, force: true });
+  }
 });
 
 test('carried screenshots travel as their own dispatch field, never merged into the current turn', () => {
@@ -315,7 +316,7 @@ test('carried screenshots travel as their own dispatch field, never merged into 
   // Separate field end to end: the text that explains each carried image lives
   // in <recent_transcript>, and LLMHelper strips that block when the transcript
   // scope is denied — merging the images in the builder would leave them behind.
-  assert.match(builder, /historyImagePaths: Object\.freeze\(\s*selectCarriedHistoryImages\(parts\.history, request\.imagePaths\.length\)\.paths,\s*\)/);
+  assert.match(builder, /historyImagePaths: Object\.freeze\(\s*selectCarriedHistoryImages\(parts\.history\)\.paths,\s*\)/);
   assert.match(service, /historyImagePaths: prepared\.historyImagePaths/);
   // A denied transcript scope strips the breadcrumb, so the images go with it.
   assert.match(llm, /if \(deniedScopes\.includes\('transcript'\)\) \{[\s\S]{0,80}carriedImagePaths = \[\];/);
@@ -408,18 +409,8 @@ test('listDirectAssistRungs builds the ladder with no preference gate in front o
 // (NativelyInterface.tsx) — so Settings does not have to describe it, and the
 // Direct Assist card keeps the one-line description it shipped with.
 
-test('a transcribed history turn does not consume the image-validation budget', () => {
-  // selectCarriedHistoryImages skips every turn that has a description, but the
-  // budget was description-blind. With more images than the budget and the
-  // NEWEST turns transcribed, the whole budget went on images that would never
-  // be dispatched, and the older untranscribed turn — the only one whose bytes
-  // were needed — arrived with no imagePaths and was silently uncarried.
-  const preAt = normalizeBlock.indexOf('const describedByTurn = new Map<number, string>()');
-  const budgetAt = normalizeBlock.indexOf('let validationBudget');
-  assert.ok(preAt >= 0, 'the description pre-pass must exist');
-  assert.ok(preAt < budgetAt, 'descriptions must be resolved BEFORE the budget is spent');
-  assert.match(normalizeBlock, /if \(describedByTurn\.has\(i\)\) continue;/);
-  // And the per-turn record reuses that result rather than hashing again; a
-  // backup read (2026-11-06) fills in only for a screen not sent at all.
-  assert.match(normalizeBlock, /imageDescription: describedByTurn\.get\(index\)\s*\?\? \(backupRead/);
+test('earlier turns preserve attachment counts and skip missing image paths', () => {
+  assert.match(normalizeBlock, /resolveDirectAssistImagePath\(file, root\)/);
+  assert.match(normalizeBlock, /imageCount: turn\.imagePaths\.length/);
+  assert.match(normalizeBlock, /getBackupScreenRead\(turn\.imagePaths\)/);
 });

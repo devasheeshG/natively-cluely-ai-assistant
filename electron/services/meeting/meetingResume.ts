@@ -1,3 +1,4 @@
+import { isSpokenSavedLine } from '../../intelligence/savedTranscriptOrigin';
 // Resume a saved meeting (2026-11-02), as Granola's "Resume": recording starts
 // again INTO THE SAME MEETING. Same id, so the meeting list keeps one row; the
 // new transcript is added after the old one; the user's notes, the title and
@@ -164,7 +165,7 @@ export function resumeBaseFrom(
     const durationMs = timing && Number.isFinite(timing.durationMs) && timing.durationMs > 0 ? timing.durationMs : 0;
     const base: ResumeBase = {
         meetingId: details.id,
-        transcript: Array.isArray(details.transcript) ? [...details.transcript] : [],
+        transcript: Array.isArray(details.transcript) ? details.transcript.filter(isSpokenSavedLine) : [],
         usage: Array.isArray(details.usage) ? [...details.usage] : [],
         startTime,
         durationMs,

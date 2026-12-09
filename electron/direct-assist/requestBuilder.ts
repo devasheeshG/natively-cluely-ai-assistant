@@ -35,7 +35,6 @@ A reference file marked TRUNCATED is cut off: the rest of that file is not avail
 export const DIRECT_ASSIST_CURRENT_TURN_SPEECH_MARKER = 'CURRENT TURN SPEECH (PART OF CURRENT REQUEST):';
 
 const MIN_MAX_CONTEXT_CHARS = 1_024;
-const MAX_MAX_CONTEXT_CHARS = 1_000_000;
 /**
  * The most of one chat message the Natively API passes to its model:
  * natively-api /v1/chat keeps the first DEEPSEEK_MSG_CHAR_CAP characters of
@@ -95,9 +94,7 @@ function detectLatest(text: string, patterns: readonly [string, RegExp][]): stri
   return latestValue;
 }
 
-/** Matches DIRECT_ASSIST_MAX_CONTEXT_FIELD_CHARS in ipcHandlers.ts — the same
- *  ceiling already applied to a renderer-supplied referenceContext, now
- *  applied symmetrically to the server-computed one. */
+/** Mode reference files share this budget with the other supporting material. */
 export const DIRECT_ASSIST_REFERENCE_CONTEXT_MAX_CHARS = 200_000;
 /** Named and quantified on purpose. Measured: a bare "[...truncated]" gives a
  *  model reading a numbered document nothing to distinguish "cut off here" from
@@ -506,7 +503,7 @@ export function buildDirectAssistRequest(input: DirectAssistRequestInput): Direc
     : Number.POSITIVE_INFINITY;
   const maxContextChars = Math.max(
     MIN_MAX_CONTEXT_CHARS,
-    Math.min(input.preserveMeetingTranscript ? Number.POSITIVE_INFINITY : MAX_MAX_CONTEXT_CHARS, modelInputChars, providerMessageCap, Math.floor(requestedMax)),
+    Math.min(modelInputChars, providerMessageCap, Math.floor(requestedMax)),
   );
 
   const skill = input.skill && typeof input.skill.instructions === 'string' && input.skill.instructions.trim()

@@ -525,10 +525,21 @@ export class ScreenshotHelper {
 
   /** A sent path can still be read in follow-ups, but is no longer removable from the tray. */
   public markSent(file: string): boolean {
-    if (!this.drafts.delete(file)) return false;
-    this.screenshotQueue = this.screenshotQueue.filter(item => item !== file);
-    if (this.durableFiles.delete(file)) return true;
-    this.temporarySentFiles.add(file);
+    let candidate = this.drafts.has(file) ? file : undefined;
+    if (!candidate && this.drafts.size) {
+      try {
+        const canonical = fs.realpathSync.native(file);
+        candidate = [...this.drafts].find((draft) => {
+          try { return path.relative(fs.realpathSync.native(draft), canonical) === ''; }
+          catch { return false; }
+        });
+      } catch { return false; }
+    }
+    if (!candidate) return false;
+    this.drafts.delete(candidate);
+    this.screenshotQueue = this.screenshotQueue.filter(item => item !== candidate);
+    if (this.durableFiles.delete(candidate)) return true;
+    this.temporarySentFiles.add(candidate);
     return false;
   }
 

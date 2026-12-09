@@ -97,3 +97,9 @@ test('deleteWord removes the last word and the whitespace before it', () => {
   // a selection clears everything, same as Backspace on a selection
   assert.deepEqual(deleteWord({ value: 'hello world', allSelected: true }), { value: '', allSelected: false });
 });
+
+test('overlay clipboard paste keeps tabs and diff lines on the native keyboard path', () => {
+  const patch = '--- a.py\r\n+++ b.py\r\n-\told()\r\n+\tnew()';
+  const state = paste({ value: 'old draft', allSelected: true }, patch, true);
+  assert.deepEqual(state, { value: patch.replace(/\r\n/g, '\n'), allSelected: false });
+});

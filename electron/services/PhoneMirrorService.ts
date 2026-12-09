@@ -702,6 +702,7 @@ export class PhoneMirrorService {
       this.history = [];
       this.restoredImageOwner = null;
       this.shots.clear();
+      this.setAttachments([]);
       this.awaitingAnswers.clear();
       // The overlay drops a recording on either edge; the phone's chip must
       // not keep reading Stop. Its own 'meeting' frame resets the chip too.
@@ -2241,12 +2242,12 @@ export class PhoneMirrorService {
     ws.on('message', (data: any) => {
       try {
         const raw = typeof data === 'string' ? data : (data as Buffer).toString('utf8');
-        // Guard oversized payloads. An extension's `tabs` reply lists every open
-        // tab, which passes 4 KB at about 20 tabs, so its sockets get more room.
-        if (raw.length > (this.extTokenSockets.has(ws) ? 65_536 : 4096)) return;
+        const extension = this.extTokenSockets.has(ws);
+        if (extension && raw.length > 65_536) return;
         const cmd = JSON.parse(raw) as unknown;
         if (!cmd || typeof cmd !== 'object') return;
         const c = cmd as Record<string, unknown>;
+        if (!extension && c.type !== 'chat' && raw.length > 4096) return;
 
         // Companion-extension control frames are handled separately and must not
         // fall through to the phone-command path. handleExtensionFrame returns
@@ -2257,10 +2258,9 @@ export class PhoneMirrorService {
         if (
           c.type === 'chat' &&
           typeof c.message === 'string' &&
-          c.message.trim().length > 0 &&
-          c.message.length <= 2000
+          c.message.trim().length > 0
         ) {
-          validated = { type: 'chat', message: c.message.trim() };
+          validated = { type: 'chat', message: c.message };
         } else if (
           c.type === 'action' &&
           typeof c.action === 'string' &&

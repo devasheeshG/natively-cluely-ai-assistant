@@ -11,7 +11,7 @@
 //   - every event type the service sends has a handler in the page
 //   - nothing loads from off the machine (the CSP allows 'self' + data: only,
 //     and the phone may have no internet)
-//   - the chat input can't exceed the server's 2000-character cap
+//   - the chat input preserves long multiline text
 //   - the split-layout media query in CSS and the one JS checks are the same
 //
 // Behaviour (scrolling, transcript merge, pending answers, reconnect replay,
@@ -79,13 +79,12 @@ describe('phone mirror page template', () => {
     assert.doesNotMatch(script, /new WebSocket\(\s*['"]wss?:\/\/[^'"]*['"]/);
   });
 
-  test('the chat input is capped at the server limit', () => {
-    const cap = serviceSource.match(/c\.message\.length <= (\d+)/);
-    assert.ok(cap, 'server chat cap found');
+  test('the phone composer accepts long text without removing its formatting', () => {
     const input = markup.match(/<textarea[^>]*id="input"[^>]*>/);
     assert.ok(input, 'chat input found');
-    const max = input[0].match(/maxlength="(\d+)"/);
-    assert.ok(max && Number(max[1]) <= Number(cap[1]), `maxlength ${max && max[1]} <= ${cap[1]}`);
+    assert.doesNotMatch(input[0], /maxlength/i);
+    assert.doesNotMatch(serviceSource, /c\.message\.length\s*[<>]/);
+    assert.match(script, /var text = input\.value;/);
   });
 
   test('the viewport opts into safe areas', () => {

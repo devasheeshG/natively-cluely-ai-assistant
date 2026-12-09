@@ -5,7 +5,6 @@ import { DiagramAwareMarkdown } from './diagram/DiagramAwareMarkdown';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { chatScrimMotion, chatSheetMotion } from './chatSheetMotion';
 import { genMessageId } from '../utils/messageId';
-import { NativelyWordmark } from './NativelyWordmark';
 // .lg-bubble.lg-bubble-lavender (your questions) and the send button's
 // .lg-button material; .mn-ask-send's own rules are in index.css.
 import '../ui-components/LiquidGlassButton.css';
@@ -498,14 +497,8 @@ const GlobalChatOverlay: React.FC<GlobalChatOverlayProps> = ({
                         style={{ backgroundColor: chatWindowBg }}
                         onClick={(e) => e.stopPropagation()}
                     >
-                        {/* The meeting chat's header (MeetingChatOverlay.tsx): the natively
-                            wordmark alone at 20px in place of the app icon and "Search all
-                            meetings", starting on the messages' 24px column, the X's glyph
-                            ending on it, no divider. */}
-                        <div className="flex items-center justify-between pl-6 pr-3 pt-4 pb-1 shrink-0">
-                            <div className="flex items-center text-text-secondary">
-                                <NativelyWordmark height={20} className="block shrink-0" />
-                            </div>
+                        {/* Header with close button, without a product-name label. */}
+                        <div className="flex items-center justify-end pl-6 pr-3 pt-4 pb-1 shrink-0">
                             <button
                                 onClick={onClose}
                                 className="p-2 transition-colors group"

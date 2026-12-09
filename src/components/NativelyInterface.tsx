@@ -493,7 +493,7 @@ import {
 import { audioBannerId, pickOverlayBanners } from './overlay/overlayBannerSlots.mjs';
 import { MarkdownImage } from './MarkdownImage';
 import { UnifiedDiffBlock } from './UnifiedDiffBlock';
-import { isUnifiedDiff } from '../lib/unifiedDiff.mjs';
+import { isUnifiedDiff, pastedDiff } from '../lib/unifiedDiff.mjs';
 import { proStandDownCopy } from './overlay/proStandDownCopy.mjs';
 import { ownKeyRefusedCopy } from './overlay/ownKeyRefusedCopy.mjs';
 import { forgetSettledSttOutages, sttReconnectingKey, sttStoppedKey } from './overlay/sttBannerKeys.mjs';
@@ -591,6 +591,7 @@ interface Message {
   // "referenceContext", "meetingTranscript") — never user content, just the
   // name. Renders a small "context trimmed" notice on the question card so an
   // incomplete-seeming answer isn't a silent mystery.
+  attachmentWarning?: string;
   trimmedFields?: string[];
   // Field names Direct Assist kept but REDUCED to fit (reference files
   // re-shared across the budget, meeting transcript cut back to its most
@@ -678,7 +679,7 @@ interface ActiveDirectAssistRequest {
 }
 
 type DirectAssistRendererEvent =
-  | { type: 'start'; requestId: string; provider: string; model: string; trimmedFields: string[]; shortenedFields?: string[] }
+  | { type: 'start'; requestId: string; provider: string; model: string; trimmedFields: string[]; shortenedFields?: string[]; acceptedAttachmentIndexes?: number[]; attachmentWarning?: string }
   | { type: 'delta'; requestId: string; sequence: number; text: string }
   | {
       type: 'provider_switch';
@@ -1408,6 +1409,7 @@ const MessageRow = React.memo(
             {msg.role === 'system' && msg.note && msg.note.kind !== 'late' && (
               <ChatNoteLine kind={msg.note.kind} className={msg.note.alone ? '' : 'mt-2'}>{chatNoteText(msg.note, t)}</ChatNoteLine>
             )}
+            {msg.attachmentWarning && <p role="status" className="mt-1.5 text-xs text-amber-400">{msg.attachmentWarning}</p>}
             {/* Direct Assist dropped one or more context fields to fit the
                 model's context window (see requestBuilder's per-source drop
                 order) — surfaced so a thin-looking answer isn't a silent
@@ -1511,6 +1513,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   // Muted in Zoom / Teams / Meet: the mic is transcribed as silence (main: MeetingMuteSync).
   const meetingMute = useMeetingMute();
   const [inputValue, setInputValue] = useState('');
+  const draftDiff = useMemo(() => pastedDiff(inputValue), [inputValue]);
   // Latest committed value, for the mount-only stealth key listener's copy/cut.
   const inputValueRef = useRef('');
   inputValueRef.current = inputValue;
@@ -2105,7 +2108,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   const pinAnswerPanelRef = useRef<() => void>(() => {});
   const [voiceInput, setVoiceInput] = useState(''); // Accumulated user voice input
   const voiceInputRef = useRef<string>(''); // Ref for capturing in async handlers
-  const textInputRef = useRef<HTMLInputElement>(null); // Ref for input focus
+  const textInputRef = useRef<HTMLTextAreaElement>(null); // Ref for input focus
   const isStealthRef = useRef<boolean>(false); // Tracks if the next expansion should be stealthy
   // Startup-flicker guards (restored from 2de1b62, reverted by 18b139b):
   //  - isExpandedEffectInitializedRef: skip the FIRST run of the visibility-sync
@@ -2166,7 +2169,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     const mirror = caretMirrorRef.current;
     if (!stealthTapActive || !input || !mirror) return;
     input.scrollLeft = input.scrollWidth;
+    input.scrollTop = input.scrollHeight;
     mirror.scrollLeft = input.scrollLeft;
+    mirror.scrollTop = input.scrollTop;
   }, [stealthTapActive, inputValue]);
   // True when the click-to-engage stealth path is safe. False when an IME
   // (Pinyin / Hangul / Kanji / …) is enabled in macOS HIToolbox: the tap
@@ -3206,7 +3211,10 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   // "Screen Recording Blocked" would be wiped as it arrived.
   useEffect(() => {
     const unsub = window.electronAPI?.onMeetingStateChanged?.((data) => {
-      if (!data?.isActive) setAudioWarnings(resetAudioWarnings());
+      if (!data?.isActive) {
+        setAudioWarnings(resetAudioWarnings());
+        setAttachedContext([]);
+      }
     });
     return () => unsub?.();
   }, []);
@@ -7272,18 +7280,20 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         // and done fire later and must word their notice against THIS
         // original choice, not whatever rung happens to be open at the time.
         active.originalProvider = event.provider;
+        const accepted = event.acceptedAttachmentIndexes ? new Set(event.acceptedAttachmentIndexes) : undefined;
+        if (accepted) active.imagePaths = active.imagePaths.filter((_, index) => accepted.has(index));
 
         // Stamp which fields Direct Assist dropped to fit the context window
         // onto the question card, so a thin-looking answer isn't a silent
         // mystery. userMessageId is only set for surfaces that create a
         // distinct question card (all current callers do).
-        if ((event.trimmedFields?.length || event.shortenedFields?.length) && active.userMessageId) {
+        if ((event.trimmedFields?.length || event.shortenedFields?.length || event.attachmentWarning) && active.userMessageId) {
           const userMessageId = active.userMessageId;
           const trimmed = [...(event.trimmedFields ?? [])];
           const shortened = [...(event.shortenedFields ?? [])];
           setMessages((prev) => prev.map((message) =>
             message.id === userMessageId
-              ? { ...message, trimmedFields: trimmed, shortenedFields: shortened }
+              ? { ...message, trimmedFields: trimmed, shortenedFields: shortened, attachmentWarning: event.attachmentWarning }
               : message,
           ));
         }
@@ -7531,7 +7541,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         // prompt rewriting or instruction injection.
         currentRequest,
         skillId: directAssistSkillId(currentRequest),
-        history: directAssistHistoryRef.current.slice(-64),
+        history: directAssistHistoryRef.current,
         ...(directPageContext ? { pageContext: directPageContext } : {}),
         ...(imagePaths && imagePaths.length > 0 ? { imagePaths } : {}),
         ...(transcript ? { transcript } : {}),
@@ -8653,6 +8663,11 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         currentAttachments.length > 0 ? currentAttachments.map((s) => s.path) : undefined,
         options,
       );
+      if (result.attachmentWarning) {
+        setMessages(previous => previous.map(message => message.id === questionCardId
+          ? { ...message, attachmentWarning: result.attachmentWarning }
+          : message));
+      }
       setScreenContextStatus(result.screenContextStatus || 'not_available');
       setLatestUsedImageInput(Boolean(result.usedImageInput));
       setLatestVisionProviderUsed(result.visionProviderUsed);
@@ -9025,6 +9040,13 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         if (typeof data?.streamId !== 'number') return;
         replacedChatStreamFloorRef.current = data.streamId - 1;
         awaitingChatStreamStartRef.current = false;
+        if (data.attachmentWarning) {
+          const warning = data.attachmentWarning;
+          setMessages(previous => {
+            const lastUser = previous.findLastIndex(msg => msg.role === 'user');
+            return previous.map((msg, index) => index === lastUser ? { ...msg, attachmentWarning: warning } : msg);
+          });
+        }
       }),
     );
     cleanups.push(
@@ -9873,7 +9895,7 @@ Provide only the answer, nothing else.`;
       {
         id: userMessageId,
         role: 'user',
-        text: userText || (currentAttachments.length > 0 ? 'Analyze this screenshot' : ''),
+        text: userText ? rawUserText : 'Analyze this screenshot',
         hasScreenshot: currentAttachments.length > 0,
         screenshotPreview: currentAttachments[0]?.preview,
         screenshotPreviews: currentAttachments.map((a) => a.preview).filter(Boolean),
@@ -9976,7 +9998,7 @@ Provide only the answer, nothing else.`;
       // stream for it). The double-press dedupe above still applies.
       manualSubmitInFlightRef.current = false;
       await window.electronAPI.streamGeminiChat(
-        userText || 'Analyze this screenshot',
+        userText ? rawUserText : 'Analyze this screenshot',
         currentAttachments.length > 0 ? currentAttachments.map((s) => s.path) : undefined,
         conversationContextForSubmit, // Pass freshly-derived context so "answer this" works
       );
@@ -10715,10 +10737,16 @@ Provide only the answer, nothing else.`;
         );
       }
 
-      // Standard Text Messages (e.g. from User or Interviewer)
+      if (msg.role === 'user') {
+        const diff = pastedDiff(msg.text);
+        if (diff !== null && (diff === msg.text || msg.text.trim().startsWith('```') || msg.text.trim().startsWith('~~~'))) {
+          return <UnifiedDiffBlock code={diff} />;
+        }
+      }
+      // Standard text messages
       // We still want basic markdown support here too
       return (
-        <div className="markdown-content">
+        <div className={`markdown-content ${msg.role === 'user' ? 'whitespace-pre-wrap break-words' : ''}`}>
           <ReactMarkdown
             remarkPlugins={REMARK_PLUGINS}
             rehypePlugins={REHYPE_PLUGINS}
@@ -11383,15 +11411,15 @@ Provide only the answer, nothing else.`;
             const text = await window.electronAPI.stealthReadClipboard?.();
             // Not after the session ended (Esc, a submit on macOS), and on top
             // of any keys typed while the clipboard was read.
-            if (!pastedText(text) && stealthTapActiveRef.current && !escSuppressUntilNextActive) {
+            if (!pastedText(text, true) && stealthTapActiveRef.current && !escSuppressUntilNextActive) {
               const result = await window.electronAPI.attachClipboardImage?.();
               if (result?.error) console.warn('[stealth] pasted image not attached:', result.error);
               return;
             }
-            if (!stealthTapActiveRef.current || escSuppressUntilNextActive || !pastedText(text)) return;
+            if (!stealthTapActiveRef.current || escSuppressUntilNextActive || !pastedText(text, true)) return;
             const allSelected = stealthAllSelectedRef.current;
             if (allSelected) markStealthAllSelected(false);
-            setInputValue((prev) => paste({ value: prev, allSelected }, text ?? '').value);
+            setInputValue((prev) => paste({ value: prev, allSelected }, text ?? '', true).value);
           } catch {
             /* ignore */
           }
@@ -11652,7 +11680,7 @@ Provide only the answer, nothing else.`;
   // attempt entirely. The above mousedown listener has already fired
   // stealthTapStart() in capture phase, so by the time we get here, the
   // tap is engaging and DOM focus is no longer the typing path.
-  const blockInputFocus = useCallback((e: React.MouseEvent<HTMLInputElement>) => {
+  const blockInputFocus = useCallback((e: React.MouseEvent<HTMLTextAreaElement>) => {
     if (
       !shouldBlockStealthFocus({
         stealthAutoEngageOk: stealthAutoEngageOkRef.current,
@@ -13285,6 +13313,15 @@ Provide only the answer, nothing else.`;
                   t={t}
                 />
 
+                {draftDiff !== null && (
+                  <details className="mb-2 text-xs overlay-text-secondary" open data-testid="overlay-diff-draft">
+                    <summary className="cursor-pointer">{t('Diff preview')}</summary>
+                    <div className="max-h-40 overflow-auto">
+                      <UnifiedDiffBlock code={draftDiff} />
+                    </div>
+                  </details>
+                )}
+
                 {/* data-stealth-engage marks this subtree as
                                     the ONLY clickable region that engages the
                                     CGEventTap. See the click-to-activate
@@ -13317,10 +13354,12 @@ Provide only the answer, nothing else.`;
                     );
                   }}
                 >
-                  <input
+                  <textarea
                     ref={textInputRef}
                     data-testid="overlay-chat-input"
-                    type="text"
+                    rows={Math.min(6, inputValue.split('\n', 7).length)}
+                    wrap="off"
+                    aria-label={t('Ask anything…')}
                     value={inputValue}
                     onChange={(e) => { setInputValue(e.target.value); setSkillPickerIndex(0); }}
                     onPaste={(e) => {
@@ -13371,7 +13410,7 @@ Provide only the answer, nothing else.`;
                           return;
                         }
                       }
-                      if (e.key !== 'Enter' || e.repeat) return;
+                      if (e.key !== 'Enter' || e.repeat || e.shiftKey || e.nativeEvent.isComposing) return;
                       // Cmd/Ctrl+Enter belongs to general:process-screenshots.
                       // Let it bubble to the window keydown handler instead of
                       // submitting — handleManualSubmit silently returns on an
@@ -13397,7 +13436,7 @@ Provide only the answer, nothing else.`;
                     // since every click there engages the stealth hook. Drive
                     // the same aurora glow with a class instead, and drop the
                     // green, so both platforms look identical on click.
-                    className={`w-full border rounded-xl pl-3 pr-10 py-2.5 text-[13px] leading-relaxed ${inputClass} ${stealthTapActive && isWindows ? 'aurora-focus-active' : ''} ${stealthTapActive && !isWindows ? 'ring-2 ring-emerald-400/30 border-emerald-400/40 shadow-[0_0_12px_rgba(52,211,153,0.15)]' : ''}`}
+                    className={`block w-full min-h-[42px] max-h-48 resize-none border rounded-xl pl-3 pr-10 py-2.5 text-[13px] leading-relaxed ${inputClass} ${stealthTapActive && isWindows ? 'aurora-focus-active' : ''} ${stealthTapActive && !isWindows ? 'ring-2 ring-emerald-400/30 border-emerald-400/40 shadow-[0_0_12px_rgba(52,211,153,0.15)]' : ''}`}
                     style={appearance.inputStyle}
                   />
 
@@ -13417,10 +13456,9 @@ Provide only the answer, nothing else.`;
                     <div
                       ref={caretMirrorRef}
                       aria-hidden="true"
-                      className="nat-caret-mirror pl-3 pr-10 py-2.5 text-[13px] leading-relaxed"
+                      className="nat-caret-mirror is-multiline pl-3 pr-10 py-2.5 text-[13px] leading-relaxed"
                     >
-                      <span className={`nat-caret-text ${stealthAllSelected ? 'nat-caret-selected' : ''}`}>{inputValue}</span>
-                      <span className="nat-caret" />
+                      <span className={`nat-caret-text ${stealthAllSelected ? 'nat-caret-selected' : ''}`}>{inputValue}</span><span className="nat-caret" />
                     </div>
                   )}
 

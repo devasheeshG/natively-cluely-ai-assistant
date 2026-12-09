@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isUnifiedDiff, parseUnifiedDiff, diffLinesHtml } from '../unifiedDiff.mjs';
+import { isUnifiedDiff, pastedDiff, parseUnifiedDiff, diffLinesHtml } from '../unifiedDiff.mjs';
 import { renderStreamingMarkdown } from '../streamingMarkdown.ts';
 
 const patch = [
@@ -26,4 +26,12 @@ test('live diff HTML escapes code and leaves normal fences in the normal rendere
   const fence = String.fromCharCode(96).repeat(3);
   assert.match(renderStreamingMarkdown(fence + 'diff\n' + patch), /diff-remove/);
   assert.doesNotMatch(renderStreamingMarkdown(fence + 'javascript\n+++value;\n' + fence), /streaming-diff/);
+});
+
+test('overlay paste preview recognizes fenced and raw patches and preserves indentation', () => {
+  const patch = '--- a/example.py\n+++ b/example.py\n@@ -1 +1 @@\n-    old()\n+    new()';
+  assert.equal(pastedDiff(patch), patch);
+  assert.equal(pastedDiff('```diff\n' + patch + '\n```'), patch);
+  assert.equal(pastedDiff('Please change this'), null);
+  assert.deepEqual(parseUnifiedDiff(patch).slice(-2).map(line => line.kind), ['remove', 'add']);
 });

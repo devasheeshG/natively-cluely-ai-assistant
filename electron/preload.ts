@@ -931,7 +931,7 @@ interface ElectronAPI {
   ) => Promise<void>;
   onGeminiStreamToken: (callback: (token: string, meta?: { streamId?: number }) => void) => () => void;
   onGeminiStreamDone: (callback: (data?: { finalText?: string; streamId?: number; incomplete?: boolean; incompleteReason?: string }) => void) => () => void;
-  onGeminiStreamStarted: (callback: (data: { streamId: number }) => void) => () => void;
+  onGeminiStreamStarted: (callback: (data: { streamId: number; attachmentWarning?: string }) => void) => () => void;
   onGeminiStreamError: (callback: (error: string, meta?: { streamId?: number | null; source?: string }) => void) => () => void;
 
   onUndetectableChanged: (callback: (state: boolean) => void) => () => void;
@@ -2854,7 +2854,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     };
   },
 
-  onGeminiStreamStarted: (callback: (data: { streamId: number }) => void) => {
+  onGeminiStreamStarted: (callback: (data: { streamId: number; attachmentWarning?: string }) => void) => {
     const subscription = (_: any, data: { streamId: number }) => callback(data);
     ipcRenderer.on('gemini-stream-started', subscription);
     return () => {

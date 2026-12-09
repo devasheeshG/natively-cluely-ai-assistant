@@ -1467,7 +1467,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             <input class="sr-only" id="imageInput" type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true" />
             <div class="field">
               <label class="sr-only" for="input">Message your desktop</label>
-              <textarea id="input" rows="1" maxlength="2000" placeholder="Ask anything" enterkeyhint="send" autocomplete="off" autocorrect="on" spellcheck="true"></textarea>
+              <textarea id="input" rows="1" placeholder="Ask anything" enterkeyhint="send" autocomplete="off" autocorrect="on" spellcheck="true"></textarea>
               <button class="send t-icon-swap" id="sendBtn" type="button" data-state="a" aria-label="Send" disabled>
                 <svg class="t-icon" data-icon="a" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>
                 <svg class="t-icon" data-icon="b" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
@@ -3520,8 +3520,8 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         });
         sendBtn.addEventListener('click', submit);
         function submit() {
-          var text = input.value.trim();
-          if (!text) return;
+          var text = input.value;
+          if (!text.trim()) return;
           if (!isLive()) { showToast('Not connected to your desktop', true); return; }
           var entry = { key: 'u:local:' + (++localSeq), t: Date.now(), kind: 'user', content: text, state: 'sending', local: true };
           if (!sendCommand({ type: 'chat', message: text })) { showToast('Not connected to your desktop', true); return; }

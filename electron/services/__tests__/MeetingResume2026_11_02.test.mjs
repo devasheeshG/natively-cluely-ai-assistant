@@ -499,7 +499,7 @@ describe('resuming a saved meeting (database)', () => {
         assert.equal(db.putMeetingChatMessage(first, { id: 'late', role: 'assistant', content: 'Do not recreate the chat' }), false);
     });
 
-    test('a sent screenshot stays in its chat folder while an unsent draft is removed', async () => {
+    test('stopping a saved chat keeps captured and sent screenshots, while explicit removal deletes a draft', async () => {
         const { SessionTracker } = require(dist('SessionTracker.js'));
         const { ScreenshotHelper } = require(dist('ScreenshotHelper.js'));
         const { ChatAttachmentStore, chatAttachmentOwner } = require(dist('services/meeting/chatAttachments.js'));
@@ -516,15 +516,25 @@ describe('resuming a saved meeting (database)', () => {
         assert.equal((await screenshots.deleteScreenshot(file)).success, false);
         tracker.pushUsage({ type: 'screenshot', timestamp: Date.now(), imagePaths: [file] });
         const leftInTray = await screenshots.addExternalImage(Buffer.from('left in tray'), 'png');
+        for (const capture of screenshots.getScreenshotQueue()) {
+            assert.equal(screenshots.markSent(fs.realpathSync.native(capture)), true);
+            tracker.pushUsage({ type: 'screenshot', timestamp: Date.now(), imagePaths: [capture] });
+        }
+        tracker.addTranscript({ speaker: 'user', text: 'A pasted diff', origin: 'manual_chat', timestamp: Date.now(), final: true });
+        tracker.logUsage('chat', 'A pasted diff', 'Chat answer');
         await persistence.stopMeeting();
         screenshots.clearQueues();
-        await waitFor(() => !fs.existsSync(leftInTray));
-        assert.equal(fs.existsSync(leftInTray), false);
+        assert.equal(fs.existsSync(leftInTray), true);
         assert.equal(fs.existsSync(file), true);
-        const [entry] = resume.resumedChatFrom(DatabaseManager.getInstance().getMeetingDetails(id).usage);
-        assert.equal(entry.answer, '');
+        const saved = DatabaseManager.getInstance().getMeetingDetails(id);
+        assert.deepEqual(saved.transcript, []);
+        const turns = resume.resumedChatFrom(saved.usage);
+        assert.ok(turns.some(entry => entry.question === 'A pasted diff'));
         const store = new ChatAttachmentStore(tmpDir);
-        assert.equal(fs.readFileSync(store.resolve(chatAttachmentOwner(id), entry.attachmentIds[0]), 'utf8'), 'original image bytes');
+        assert.deepEqual(
+            store.resolveMeetingFiles(id, turns).map(capture => fs.readFileSync(capture, 'utf8')).sort(),
+            ['left in tray', 'original image bytes'],
+        );
     });
 
     test('Stop stores what the meeting was taken on; the meeting page reads it', async () => {

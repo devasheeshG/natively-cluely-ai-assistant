@@ -85,3 +85,36 @@ export function renameSpeaker(labels: Labels, chip: SpeakerChip, name: string): 
     }
     return next;
 }
+
+/** The transcript row and the rename chip must both use the saved voice ID. */
+export function transcriptSpeakerId(speaker: string, savedId?: string): string {
+    if (savedId) return savedId;
+    const lower = speaker.trim().toLowerCase();
+    if (/^(user|me)$/.test(lower)) return 'me';
+    if (/^(interviewer|them|other|system|audio)$/.test(lower)) return 'speaker_1';
+    return lower.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'unknown';
+}
+
+/** Carry older name-based edits forward when that name identifies one voice. */
+export function transcriptSpeakerLabels(
+    transcript: readonly { speaker: string; speakerId?: string }[],
+    labels: Labels,
+): Record<string, string> {
+    const next = { ...labels };
+    const voicesByName = new Map<string, Set<string>>();
+    for (const { speaker, speakerId } of transcript) {
+        const nameId = transcriptSpeakerId(speaker);
+        if (!labels?.[nameId] || nameId === 'me' || /^speaker_\d+$/.test(nameId) || nameId === 'unknown') continue;
+        const voices = voicesByName.get(nameId) ?? new Set<string>();
+        voices.add(transcriptSpeakerId(speaker, speakerId));
+        voicesByName.set(nameId, voices);
+    }
+    for (const [nameId, voices] of voicesByName) {
+        if (voices.size !== 1) continue;
+        const [voice] = voices;
+        if (nameId === voice) continue;
+        next[voice] = labels![nameId];
+        delete next[nameId];
+    }
+    return next;
+}

@@ -5,7 +5,6 @@ import { X } from 'lucide-react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { chatScrimMotion, chatSheetMotion } from './chatSheetMotion';
 import { genMessageId } from '../utils/messageId';
-import { NativelyWordmark } from './NativelyWordmark';
 import { useResolvedTheme } from '../hooks/useResolvedTheme';
 import { splitGistLineStreaming } from '../lib/displayMarkup';
 // .lg-bubble.lg-bubble-lavender (your questions), imported here so the chat
@@ -94,7 +93,7 @@ const UserMessage: React.FC<{ content: string }> = ({ content }) => (
             ui-components) and its shape, 19px padding, corners 19/5.5/19/19,
             semibold label. Owner request: the same colour and shape as the
             Usage tab's question card. */}
-        <div className="lg-bubble lg-bubble-lavender px-[19px] py-[9px] rounded-[19px] rounded-tr-[5.5px] max-w-[80%] text-[15px] font-semibold leading-relaxed select-text">
+        <div className="lg-bubble lg-bubble-lavender px-[19px] py-[9px] rounded-[19px] rounded-tr-[5.5px] max-w-[80%] text-[15px] font-semibold leading-relaxed select-text whitespace-pre-wrap break-words">
             {content}
         </div>
     </motion.div>
@@ -553,26 +552,9 @@ ${contextString}`;
                         style={{ backgroundColor: chatWindowBg }}
                         onClick={(e) => e.stopPropagation()}
                     >
-                        {/* Header with close button. No divider under it, by owner request:
-                            the messages run straight up to the title. Owner: the wordmark's
-                            position "not good" at 16px in, short of the answers' 24px column
-                            and tucked into the 24px corner. Now it starts on the messages'
-                            column (pl-6 = their px-6), as far from the top as from the
-                            side, and the X's glyph ends on the column's right edge (pr-3
-                            plus the button's p-2 and the icon's own 4px inset = 24px). */}
-                        <div className="flex items-center justify-between pl-6 pr-3 pt-4 pb-1 shrink-0">
-                            {/* The natively wordmark, as the Usage tab heads its answers
-                                (MeetingDetails.tsx), in place of the round app icon: owner
-                                request, "use the new natively branding". currentColor, so
-                                it takes text-secondary in both themes. The wordmark stands
-                                alone: the "Search this meeting" label after it was removed,
-                                owner request. Alone it is the sheet's title, so it is sized
-                                as one: 20px, whose x-height (11.1px) reads like 20px text,
-                                a step under the launcher's 27px page title and well over the
-                                14px label heading the Usage tab's answers. */}
-                            <div className="flex items-center text-text-secondary">
-                                <NativelyWordmark height={20} className="block shrink-0" />
-                            </div>
+                        {/* Header with close button. The assistant response starts
+                            directly below it without a product-name label. */}
+                        <div className="flex items-center justify-end pl-6 pr-3 pt-4 pb-1 shrink-0">
                             <button
                                 onClick={handleClose}
                                 className="p-2 transition-colors group"

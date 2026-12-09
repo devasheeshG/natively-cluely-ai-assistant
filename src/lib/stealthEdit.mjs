@@ -27,8 +27,9 @@ export function editShortcutLetter(ev) {
   return c === 'a' || c === 'c' || c === 'v' || c === 'x' ? c : null;
 }
 
-/** Clipboard text as the one-line box holds it: line breaks become spaces. */
-export function pastedText(raw) {
+/** Normalize clipboard text for the destination field. */
+export function pastedText(raw, multiline = false) {
+  if (multiline) return String(raw ?? '').replace(/\r\n?/g, '\n');
   return String(raw ?? '').replace(/\r\n|\r|\n|\t/g, ' ');
 }
 
@@ -57,8 +58,8 @@ export function editCommand(state, letter, pageSelection = '') {
 }
 
 /** Paste: replaces the selection, else appends. */
-export function paste(state, clipboardText) {
-  const text = pastedText(clipboardText);
+export function paste(state, clipboardText, multiline = false) {
+  const text = pastedText(clipboardText, multiline);
   if (!text) return state;
   return { value: (state.allSelected ? '' : state.value) + text, allSelected: false };
 }

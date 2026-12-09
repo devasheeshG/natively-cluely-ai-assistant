@@ -1,3 +1,4 @@
+import { isSpokenSavedLine } from './intelligence/savedTranscriptOrigin';
 // MeetingPersistence.ts
 // Handles meeting lifecycle: stop, save, and recovery.
 // Extracted from IntelligenceManager to decouple DB operations from LLM orchestration.
@@ -977,7 +978,7 @@ export class MeetingPersistence {
             try {
                 const screens = (this.session.getMeetingMetadata() as any)?.sharedScreens;
                 addedNothing = resumedPartAddedNothing({
-                    lines: this.session.getPersistableTranscript().length,
+                    lines: this.session.getPersistableTranscript().filter(isSpokenSavedLine).length,
                     answers: this.session.getPersistableUsage().length + this.liveUsageOverflow().length,
                     sharedScreens: Array.isArray(screens) ? screens.length : 0,
                     userNotes,
@@ -1024,7 +1025,7 @@ export class MeetingPersistence {
             // The whole meeting (2026-10-15): getFullTranscript() was compacted
             // past 1,800 lines and getFullUsage() kept the last 500 answers, so a
             // 187-minute meeting was saved with only its last 73 minutes.
-            transcript: [...this.session.getPersistableTranscript()],
+            transcript: this.session.getPersistableTranscript().filter(isSpokenSavedLine),
             usage: [...this.liveUsageOverflow(), ...this.session.getPersistableUsage()],
             startTime: this.session.getSessionStartTime(),
             durationMs: durationMs,
@@ -1246,7 +1247,7 @@ export class MeetingPersistence {
         const resumed = this.resumeBase && this.resumeBase.meetingId === this.liveJournal.meetingId ? this.resumeBase : null;
         if (resumed) {
             // The whole meeting, so a crash mid-resume loses neither part.
-            const merged = mergeResumedMeeting(resumed, { transcript: [...this.session.getPersistableTranscript()], usage: [...this.session.getPersistableUsage()], durationMs: 0 });
+            const merged = mergeResumedMeeting(resumed, { transcript: this.session.getPersistableTranscript().filter(isSpokenSavedLine), usage: [...this.session.getPersistableUsage()], durationMs: 0 });
             return {
                 transcript: merged.transcript,
                 usage: merged.usage,
@@ -1256,7 +1257,7 @@ export class MeetingPersistence {
         }
         return {
             // The whole meeting, as Stop saves it (not the assistant's view).
-            transcript: [...this.session.getPersistableTranscript()],
+            transcript: this.session.getPersistableTranscript().filter(isSpokenSavedLine),
             usage: [...this.session.getPersistableUsage()],
             meta,
         };

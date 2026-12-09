@@ -16,7 +16,6 @@ import '../ui-components/LiquidGlassButton.css';
 import { LiquidGlassButton, useLensTracking } from '../ui-components/LiquidGlassButton';
 import { isMac } from '../utils/platformUtils';
 import EditableTextBlock from './EditableTextBlock';
-import { NativelyWordmark } from './NativelyWordmark';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-light';
@@ -50,7 +49,7 @@ import { noteLineTime, notesContentKey, notesLabel, notesWereEdited, versionTabs
 import { copyText } from '../lib/copyText';
 import { resumeSpot } from '../../electron/services/meeting/meetingResume';
 import { resumeSavedMeeting } from '../lib/startMeetingRequest';
-import { joinSpeakers, mergeOffers, renameSpeaker, speakerChips, type SpeakerChip } from '../lib/speakerMerge';
+import { joinSpeakers, mergeOffers, renameSpeaker, speakerChips, transcriptSpeakerId, transcriptSpeakerLabels, type SpeakerChip } from '../lib/speakerMerge';
 import { MarkdownImage } from './MarkdownImage';
 
 registerPrismLanguages();
@@ -759,7 +758,7 @@ const UsageInteraction: React.FC<{
                         text, 14px side padding, corners 14/4/14/14; scaled by 15/11 here that is
                         a 42px line, 19px padding, corners 19/5.5/19/19. Material and ink live in
                         the CSS; the shape stays here. */}
-                    <motion.div {...enter({ x: 8 }, staggerDelay)} className="lg-bubble lg-bubble-lavender px-[19px] py-[9px] rounded-[19px] rounded-tr-[5.5px] max-w-[80%] text-[15px] font-semibold leading-relaxed select-text">
+                    <motion.div {...enter({ x: 8 }, staggerDelay)} className="lg-bubble lg-bubble-lavender px-[19px] py-[9px] rounded-[19px] rounded-tr-[5.5px] max-w-[80%] text-[15px] font-semibold leading-relaxed select-text whitespace-pre-wrap break-words">
                         {interaction.question}
                     </motion.div>
                     {/* Same row as the answer's timestamp below (USAGE_TIME_ROW): equal
@@ -771,14 +770,9 @@ const UsageInteraction: React.FC<{
                 </div>
             )}
 
-            {/* AI answer — open canvas (no bubble): the website's "natively" wordmark,
-                then the body full width beneath it, then the hover-revealed timestamp.
-                14px tall puts its x-height (7.8px) a touch over the 13px label it replaced. */}
+            {/* AI answer — open canvas with the answer body directly above its timestamp. */}
             {interaction.answer && (
                 <motion.div {...enter({ y: 8 }, staggerDelay + 0.08)} className="group/a">
-                    <div className="mb-2 flex items-center select-none">
-                        <NativelyWordmark height={14} className="block shrink-0 text-text-secondary" />
-                    </div>
                     <div className="min-w-0">
                         <div className="text-text-secondary text-[15px] leading-relaxed max-w-none select-text">
                             {codingSections
@@ -2758,9 +2752,18 @@ const MeetingDetails: React.FC<MeetingDetailsProps> = ({ meeting: initialMeeting
         void handleRegenerateFollowUp(followUpTone);
     };
 
+    const transcriptLabels = React.useMemo(
+        () => transcriptSpeakerLabels(meeting.transcript ?? [], meeting.detailedSummary?.speakerLabels),
+        [meeting.transcript, meeting.detailedSummary?.speakerLabels],
+    );
+
+    const rawSpeakersById = React.useMemo(() => new Map(
+        (meeting.transcript ?? []).map(line => [transcriptSpeakerId(line.speaker, line.speakerId), line.speaker]),
+    ), [meeting.transcript]);
+
     // A rename covers every id the person was saved under (one chip, lib/speakerMerge.ts).
     const handleSaveSpeakerLabel = async (chip: SpeakerChip, name: string) => {
-        await saveSpeakerLabels(renameSpeaker(meeting.detailedSummary?.speakerLabels, chip, name));
+        await saveSpeakerLabels(renameSpeaker(transcriptLabels, chip, name));
     };
     const saveSpeakerLabels = async (next: Record<string, string>) => {
         setMeeting(prev => ({ ...prev, detailedSummary: { ...(prev.detailedSummary as any), speakerLabels: next } }));
@@ -2769,7 +2772,7 @@ const MeetingDetails: React.FC<MeetingDetailsProps> = ({ meeting: initialMeeting
             const res = await window.electronAPI?.updateMeetingSpeakerLabels?.(meeting.id, next);
             // With "Speaker labels" on, the backend has rewritten the saved notes
             // and action items with the new name — reload so they show it now.
-            if (res?.notesUpdated) await reloadMeeting();
+            if (!res?.success || res.notesUpdated) await reloadMeeting();
         } catch { /* swallow */ }
     };
 
@@ -2778,15 +2781,13 @@ const MeetingDetails: React.FC<MeetingDetailsProps> = ({ meeting: initialMeeting
     // name a newer meeting saved with), it shows the connected calendar
     // account's name, and "Me" when no calendar is connected.
     const resolveSpeakerName = (rawSpeaker: string): string => {
-        const labels = meeting.detailedSummary?.speakerLabels || {};
-        const lower = (rawSpeaker || '').toLowerCase();
-        const id = /^(user|me)$/.test(lower) ? 'me' : (/^(interviewer|them|other|system|assistant)$/.test(lower) ? 'speaker_1' : lower.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'unknown');
-        if (labels[id]) return labels[id];
+        const id = transcriptSpeakerId(rawSpeaker);
+        if (transcriptLabels[id]) return transcriptLabels[id];
         if (id === 'me') return calendarUserName || 'Me';
         if (id === 'speaker_1') return 'Speaker 1';
         const voice = /^speaker_(\d+)$/.exec(id);
         if (voice) return `Speaker ${voice[1]}`;
-        return rawSpeaker || 'Speaker';
+        return rawSpeakersById.get(id) || rawSpeaker || 'Speaker';
     };
 
     const evidenceTimestamp = (evidence?: Evidence[]): number | undefined => {
@@ -3895,18 +3896,13 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                             <section>
                                 {/* Speaker rename row: distinct speakers + inline rename (Phase 9). */}
                                 {(() => {
-                                    const speakers = Array.from(new Set((meeting.transcript || [])
-                                        .filter(e => !['system', 'ai', 'assistant', 'model'].includes((e.speaker || '').toLowerCase()))
-                                        .map(e => e.speaker)));
-                                    if (speakers.length === 0) return null;
-                                    const speakerIdOf = (sp: string) => (sp || '').toLowerCase().replace(/^(user|me)$/, 'me').replace(/^(interviewer|them|other|system|assistant)$/, 'speaker_1').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'unknown';
-                                    const rawOf = new Map<string, string>();
-                                    for (const sp of speakers) { const sid = speakerIdOf(sp); if (!rawOf.has(sid)) rawOf.set(sid, sp); }
-                                    const labelsNow = meeting.detailedSummary?.speakerLabels;
+                                    const ids = rawSpeakersById.keys();
+                                    if (rawSpeakersById.size === 0) return null;
+                                    const labelsNow = transcriptLabels;
                                     // Ids saved under the same name are one person (a voice joined after a Resume).
-                                    const chips = speakerChips([...rawOf.keys()], labelsNow);
+                                    const chips = speakerChips([...ids], labelsNow);
                                     const chipOf = (sid: string): SpeakerChip => chips.find(c => c.ids.includes(sid)) ?? { id: sid, ids: [sid] };
-                                    const nameOf = (sid: string) => resolveSpeakerName(rawOf.get(sid) ?? sid);
+                                    const nameOf = (sid: string) => resolveSpeakerName(sid);
                                     const join = (chip: SpeakerChip, target: string) => {
                                         setEditingSpeaker(null);
                                         void saveSpeakerLabels(joinSpeakers(labelsNow, chip, chipOf(target), nameOf(target)));
@@ -4007,7 +4003,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                                             setChipMorph({ id, from: e.currentTarget.offsetWidth });
                                                             setEditingSpeaker(id);
                                                             // A voice still unnamed starts from the name proposed after the meeting, if any.
-                                                            const saved = meeting.detailedSummary?.speakerLabels?.[id];
+                                                            const saved = transcriptLabels[id];
                                                             const proposed = saved ? undefined : meeting.detailedSummary?.speakerSuggestions?.find(sg => sg.id === id && !sg.applied)?.name;
                                                             setSpeakerDraft(proposed || display);
                                                         }}
@@ -4055,7 +4051,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                         }) || [])
                                             // A line the call attributed to one of the other side's voices
                                             // shows (and renames) as that person, and turns break between people.
-                                            .map(entry => entry.speakerId ? { ...entry, speaker: entry.speakerId } : entry);
+                                            .map(entry => ({ ...entry, speaker: transcriptSpeakerId(entry.speaker, entry.speakerId) }));
 
                                         if (filteredTranscript.length === 0) {
                                             return <p className="text-text-tertiary">{t('No transcript available.')}</p>;
