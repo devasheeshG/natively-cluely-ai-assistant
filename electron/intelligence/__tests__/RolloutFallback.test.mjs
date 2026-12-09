@@ -8,7 +8,6 @@ import {
   intelligenceFlagSnapshot,
   __resetIntelligenceFlagsCache,
 } from '../../../dist-electron/electron/intelligence/intelligenceFlags.js';
-import { LongTermMemoryService } from '../../../dist-electron/electron/intelligence/memory/LongTermMemoryService.js';
 
 const DEFAULT_ON_KEYS = new Set([
   // Multi-turn chat history (2026-08-29). Default ON via a plain literal: it guards
@@ -149,11 +148,7 @@ describe('Rollout — disabled mode (default = old behavior)', () => {
     }
   });
 
-  test('LongTermMemoryService.fromFlags is Noop when hindsight_memory is OFF', () => {
-    const svc = LongTermMemoryService.fromFlags({ hindsight: { baseUrl: 'http://localhost:8888' } });
-    assert.equal(svc.enabled, false);
-    assert.equal(svc.providerName, 'noop');
-  });
+
 });
 
 describe('Rollout — enabled mode (per-flag, independent)', () => {

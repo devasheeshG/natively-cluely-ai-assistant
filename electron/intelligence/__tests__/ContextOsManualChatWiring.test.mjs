@@ -125,9 +125,8 @@ test('WIRING: profile fast-path gate joins the contract capability check', () =>
   assert.match(ipcSource, /sourceOwnershipAllowsProfile\s*=\s*\(\(manualOwnership[\s\S]{0,200}&&\s*_contractAllowsProfile/, 'fast-path gate must AND the contract check (narrowing only)');
 });
 
-test('WIRING: Hindsight gate consults memoryReadPolicy.allowHindsight', () => {
-  assert.ok(ipcSource.includes('turnContract.memoryReadPolicy.allowHindsight'), 'Hindsight contract gate missing');
-  assert.match(ipcSource, /&&\s*_contractAllowsHindsight/, 'Hindsight recall must AND the contract policy');
+test('WIRING: manual chat cannot call the deleted Hindsight adapters', () => {
+  assert.doesNotMatch(ipcSource, /HindsightManager|LongTermMemoryService|recallRelevantMemory/);
 });
 
 test('WIRING: OKF profile-cards gate joins the contract capability check', () => {
