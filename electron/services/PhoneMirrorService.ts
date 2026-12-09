@@ -71,7 +71,7 @@ export type StreamEvent =
   // be drawn and the phone keeps the Mermaid source view.
   | { type: 'diagram'; key: string; src?: string }
   | { type: 'ack'; action: string; message: string }
-  | { type: 'transcript'; speaker: string; text: string; final: boolean; ts: number }
+  | { type: 'transcript'; speaker: string; text: string; final: boolean; ts: number; clear?: boolean }
   | {
       type: 'transcript-history';
       segments: PhoneTranscriptSegment[];
@@ -674,6 +674,12 @@ export class PhoneMirrorService {
       this.transcriptPartials.set(segment.speaker, segment);
     }
     this.broadcast({ type: 'transcript', speaker: segment.speaker, text, final: !!payload.final, ts: segment.ts });
+  }
+
+  clearTranscriptPartial(speaker: string): void {
+    if (this.transcriptPartials.delete(speaker)) {
+      this.broadcast({ type: 'transcript', speaker, text: '', final: false, ts: Date.now(), clear: true });
+    }
   }
 
   /**

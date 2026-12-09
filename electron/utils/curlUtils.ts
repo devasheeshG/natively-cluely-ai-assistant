@@ -470,8 +470,7 @@ export function validateSttBaseUrl(url: unknown): { isValid: boolean; reason?: s
  *
  * Allowed paths (allowlist):
  * - Paths inside userData directory
- * - Paths inside <userData>/screenshots/
- * - Paths inside <userData>/extra_screenshots/
+ * - Files in the app’s userData, including chat-screenshots and legacy captures.
  * - Any other explicitly created app-owned screenshot directories
  *
  * @param imagePath - The path to validate
@@ -502,12 +501,7 @@ export function validateImagePath(imagePath: string, userDataPath: string): { is
     // Normalize userDataPath for comparison
     const normalizedUserData = userDataPath.replace(/\\/g, '/');
 
-    // Define allowed roots (app-owned directories only)
-    const allowedRoots = [
-        normalizedUserData,
-        path.join(normalizedUserData, 'screenshots').replace(/\\/g, '/'),
-        path.join(normalizedUserData, 'extra_screenshots').replace(/\\/g, '/'),
-    ].filter(Boolean);
+    const allowedRoots = [normalizedUserData].filter(Boolean);
 
     // Resolve the image path to its real path to detect symlink escapes
     let resolvedPath: string;

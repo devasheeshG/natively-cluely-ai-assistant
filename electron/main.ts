@@ -1629,19 +1629,7 @@ export class AppState {
   private downloadedUpdateInfo: any = null
   private disguiseMode: 'terminal' | 'settings' | 'activity' | 'none' = 'none'
 
-  // View management
-  private view: "queue" | "solutions" = "queue"
-  private isUndetectable: boolean = false
-
-  private problemInfo: {
-    problem_statement: string
-    input_format: Record<string, any>
-    output_format: Record<string, any>
-    constraints: Array<Record<string, any>>
-    test_cases: Array<Record<string, any>>
-  } | null = null // Allow null
-
-  private hasDebugged: boolean = false
+  private isUndetectable = false
   private isMeetingActive: boolean = false; // Guard for session state leaks
   private legacyCopyUpgrader: import('./audio/whisper/legacyCopyUpgrade').LegacyCopyUpgrader | null = null;
   /**
@@ -1897,11 +1885,9 @@ export class AppState {
     this.notesWindowHelper = new NotesWindowHelper()
 
     // 3. Initialize other helpers
-    this.screenshotHelper = new ScreenshotHelper(this.view, file => {
-      if (this.isMeetingActive) {
-        this.intelligenceManager.pushUsage({ type: 'screenshot', timestamp: Date.now(), imagePaths: [file] });
-      }
-    })
+    this.screenshotHelper = new ScreenshotHelper((ext, prefix) =>
+      this.isMeetingActive ? this.intelligenceManager.allocateChatScreenshot(ext, prefix) : null,
+    )
     // Saved provider vision answers (2026-10-01). Before ProcessingHelper,
     // because its setModel at startup may refresh OpenRouter's catalogue, and
     // after dev:agent's userData override (module load, above whenReady).
@@ -2539,7 +2525,7 @@ export class AppState {
   }
 
   /** Push a transcript payload to the launcher + overlay rolling-transcript bar. */
-  private emitTranscriptToSurfaces(payload: { speaker: string; text: string; timestamp: number; final: boolean; confidence: number }): void {
+  private emitTranscriptToSurfaces(payload: { speaker: string; text: string; timestamp: number; final: boolean; confidence: number; micEcho?: boolean }): void {
     const helper = this.getWindowHelper();
     this.sendToWindow(helper.getLauncherWindow(), 'native-audio-transcript', payload);
     this.sendToWindow(helper.getOverlayWindow(), 'native-audio-transcript', payload);
@@ -2549,7 +2535,9 @@ export class AppState {
     }
     // Phone mirror shows the same live transcript (no-op when it isn't running).
     try {
-      PhoneMirrorService.getInstance().publishTranscript(payload);
+      const phone = PhoneMirrorService.getInstance();
+      if (payload.micEcho) phone.clearTranscriptPartial(payload.speaker);
+      else phone.publishTranscript(payload);
     } catch { /* mirror only */ }
   }
 
@@ -2560,7 +2548,7 @@ export class AppState {
    * chatty STT doesn't generate near-per-token IPC to two windows. Keyed per
    * speaker so interviewer + user channels throttle independently.
    */
-  private sendThrottledTranscript(payload: { speaker: string; text: string; timestamp: number; final: boolean; confidence: number }): void {
+  private sendThrottledTranscript(payload: { speaker: string; text: string; timestamp: number; final: boolean; confidence: number; micEcho?: boolean }): void {
     const key = payload.speaker;
     let state = this._transcriptPartialThrottle.get(key);
     if (!state) {
@@ -3322,6 +3310,7 @@ export class AppState {
       punctuationSource: punctuationSourceFor(seg.transcriberId, true),
     });
     if (!inserted) return;
+    try { PhoneMirrorService.getInstance().publishTranscript({ speaker, text: seg.text, final: true, timestamp: seg.timestamp }); } catch { /* mirror only */ }
     if (this.isAutoAnswerActive() && recoveredLineMayBeAnswered(seg, Date.now())) {
       this.simpleAutoAnswer.ingest({
         speaker: 'interviewer',
@@ -3967,7 +3956,8 @@ export class AppState {
 
     // Wire Transcript Events. One handler for the provider's segments and,
     // while it is down, its stand-in's (sttFailover.ts; `sttId` says whose).
-    const onSegment = (segment: { text: string, isFinal: boolean, confidence: number, speakerId?: string, voiceEpoch?: number }, sttId: string = effectiveSttId) => {
+    let utteranceStartedAt: number | undefined;
+    const onSegment = (segment: { text: string, isFinal: boolean, confidence: number, speakerId?: string, voiceEpoch?: number, timestamp?: number }, sttId: string = effectiveSttId) => {
       // Accept transcripts while a meeting is active OR while we're draining
       // trailing finals after Stop. `_isDraining` covers the ~250 ms grace
       // window between Stop click and STT socket close so the user's last
@@ -3975,6 +3965,10 @@ export class AppState {
       if (!this.isMeetingActive && !this._isDraining) {
         return;
       }
+
+      const receivedAt = Date.now();
+      const timestamp = Number.isFinite(segment.timestamp) ? segment.timestamp! : utteranceStartedAt ?? receivedAt;
+      utteranceStartedAt = segment.isFinal ? undefined : timestamp;
 
       // Mic voice ids carry the provider connection they came from: voice
       // numbers restart on a reconnect (sttDiarization.withVoiceEpoch). The
@@ -4000,7 +3994,7 @@ export class AppState {
           speaker: speaker,
           ...(speakerId ? { speakerId } : {}),
           text: segment.text,
-          timestamp: Date.now(),
+          timestamp,
           final: segment.isFinal,
           confidence: segment.confidence,
           // Defect B (2026-08-01): this is the ONLY real spoken-audio seam —
@@ -4029,7 +4023,7 @@ export class AppState {
         this.simpleAutoAnswer.ingest({
           speaker,
           text: segment.text,
-          timestamp: Date.now(),
+          timestamp,
           final: segment.isFinal,
           confidence: segment.confidence,
           origin: 'stt',
@@ -4042,9 +4036,10 @@ export class AppState {
         speaker: speaker,
         ...(speakerId ? { speakerId } : {}),
         text: segment.text,
-        timestamp: Date.now(),
+        timestamp,
         final: segment.isFinal,
-        confidence: segment.confidence
+        confidence: segment.confidence,
+        micEcho,
       };
       // Display-only send, partial-throttled (finals pass through immediately).
       // The answer path above (handleTranscript / RAG feed) is unaffected.
@@ -8783,15 +8778,6 @@ export class AppState {
     return this.knowledgeOrchestrator;
   }
 
-  public getView(): "queue" | "solutions" {
-    return this.view
-  }
-
-  public setView(view: "queue" | "solutions"): void {
-    this.view = view
-    this.screenshotHelper.setView(view)
-  }
-
   public isVisible(): boolean {
     return this.windowHelper.isVisible()
   }
@@ -8800,20 +8786,16 @@ export class AppState {
     return this.screenshotHelper
   }
 
-  public getProblemInfo(): any {
-    return this.problemInfo
-  }
-
-  public setProblemInfo(problemInfo: any): void {
-    this.problemInfo = problemInfo
-  }
-
   public getScreenshotQueue(): string[] {
     return this.screenshotHelper.getScreenshotQueue()
   }
 
-  public getExtraScreenshotQueue(): string[] {
-    return this.screenshotHelper.getExtraScreenshotQueue()
+  public retainSentScreenshots(paths?: readonly string[]): void {
+    for (const file of new Set(paths ?? [])) {
+      if (this.screenshotHelper.markSent(file)) {
+        this.intelligenceManager.pushUsage({ type: 'screenshot', timestamp: Date.now(), imagePaths: [file] });
+      }
+    }
   }
 
   // Window management methods
@@ -8833,13 +8815,6 @@ export class AppState {
   }
 
   public toggleMainWindow(onCurrentDisplay = false): void {
-    console.log(
-      "Screenshots: ",
-      this.screenshotHelper.getScreenshotQueue().length,
-      "Extra screenshots: ",
-      this.screenshotHelper.getExtraScreenshotQueue().length
-    )
-
     const mode = this.windowHelper.getCurrentWindowMode();
 
     if (mode === 'launcher') {
@@ -8868,12 +8843,6 @@ export class AppState {
 
   public clearQueues(): void {
     this.screenshotHelper.clearQueues()
-
-    // Clear problem info
-    this.problemInfo = null
-
-    // Reset view to initial state
-    this.setView("queue")
   }
 
   /**
@@ -9127,10 +9096,13 @@ export class AppState {
       throw new Error("No main window available");
     }
 
+    if (!this.isMeetingActive) throw new Error('Start a chat before taking a screenshot.');
+
     if (this.screenshotCaptureInProgress) {
       throw new Error("Screenshot capture already in progress");
     }
 
+    const generation = this._meetingGeneration;
     const session = this.createScreenshotCaptureSession(captureKind, restoreFocus);
     this.screenshotCaptureInProgress = true;
     // The phone mirror's Show / Hide button ignores this hide, and a tap
@@ -9147,6 +9119,7 @@ export class AppState {
       // which consistently avoids the black-frame artifact without the
       // excessive 150ms latency the old value imposed.
       await new Promise(resolve => setTimeout(resolve, process.platform === 'darwin' ? 80 : 40));
+      if (!this.isMeetingActive || this._meetingGeneration !== generation) throw new Error('The chat ended before capture.');
       return await capture(session);
     } finally {
       try {
@@ -9296,6 +9269,7 @@ export class AppState {
   }
 
   public async takeSelectiveScreenshot(restoreFocus: boolean = true): Promise<string> {
+    const generation = this._meetingGeneration;
     return this.withScreenshotCaptureSession('selective', restoreFocus, async () => {
       let captureArea: Electron.Rectangle | undefined;
 
@@ -9310,6 +9284,7 @@ export class AppState {
         }
       }
 
+      if (!this.isMeetingActive || this._meetingGeneration !== generation) throw new Error('The chat ended before capture.');
       return this.screenshotHelper.takeSelectiveScreenshot(captureArea)
     })
   }
@@ -9327,6 +9302,7 @@ export class AppState {
 
   /** Save a photo or screenshot sent from the phone and attach it to the next answer. */
   public async receivePhoneImage(image: { data: Buffer; ext: 'jpg' | 'png' | 'webp' }): Promise<string> {
+    if (!this.isMeetingActive) throw new Error('Start a chat before attaching images.');
     // The prefix tells the vision path it is a phone photo/screenshot, which it
     // sends at a higher resolution than a capture of this screen.
     const imagePath = await this.screenshotHelper.addExternalImage(image.data, image.ext, {
@@ -9342,6 +9318,7 @@ export class AppState {
    * and broadcasts `screenshot-attached` like a normal capture.
    */
   public async attachClipboardImage(): Promise<{ empty: true } | { success: true; path: string }> {
+    if (!this.isMeetingActive) throw new Error('Start a chat before attaching images.');
     const img = clipboard.readImage()
     if (!img || img.isEmpty()) return { empty: true }
     const png = img.toPNG()
@@ -9359,6 +9336,7 @@ export class AppState {
    * copied into the screenshot queue so the original file can move or delete.
    */
   public async attachLocalImageFile(filePath: string): Promise<{ success: true; path: string }> {
+    if (!this.isMeetingActive) throw new Error('Start a chat before attaching images.');
     if (!imageExtFromPath(filePath)) throw new Error('Unsupported image type')
     // A dropped file is read whole into memory, so a folder or a huge file
     // named .png stops here.
@@ -9439,9 +9417,7 @@ export class AppState {
     return this.screenshotHelper.deleteScreenshot(path)
   }
 
-  public getScreenshotDirectories(): string[] {
-    return this.screenshotHelper.getScreenshotDirectories()
-  }
+
 
   // New methods to move the window
   public moveWindowLeft(): void {
@@ -9591,14 +9567,6 @@ export class AppState {
    */
   public hasTray(): boolean {
     return this.tray !== null && !this.tray.isDestroyed();
-  }
-
-  public setHasDebugged(value: boolean): void {
-    this.hasDebugged = value
-  }
-
-  public getHasDebugged(): boolean {
-    return this.hasDebugged
   }
 
   public setUndetectable(state: boolean): void {

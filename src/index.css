@@ -13409,3 +13409,10 @@ html[data-tooltips='off'] .t-tt {
     animation-timing-function: ease-in-out;
   }
 }
+
+
+.streaming-diff { background: #10151a; color: #e6edf3; overflow-x: auto; }
+.streaming-diff .diff-line { display: inline-block; min-width: 100%; }
+.streaming-diff .diff-add { color: #b9f6c9; background: #153624; }
+.streaming-diff .diff-remove { color: #ffc3c3; background: #432324; }
+.streaming-diff .diff-hunk { color: #b9dfff; background: #172c43; }

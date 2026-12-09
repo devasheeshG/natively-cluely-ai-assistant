@@ -69,11 +69,13 @@ let currentThumbnail;
 let getSourcesCalls;
 let writtenFiles; // { path, buffer } records for every fs.writeFile the SUT performs
 
+const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-runtime-'));
+
 function makeFakeElectron() {
   return {
     app: {
       isPackaged: false, // => assertScreenRecordingPermission() is a no-op
-      getPath: () => fs.mkdtempSync(path.join(os.tmpdir(), 'ss-runtime-'))
+      getPath: () => userData
     },
     screen: {
       getAllDisplays: () => [DISPLAY],
@@ -120,6 +122,7 @@ before(async () => {
 
 after(() => {
   if (originalLoad) Module._load = originalLoad;
+  fs.rmSync(userData, { recursive: true, force: true });
 });
 
 beforeEach(() => {
@@ -157,7 +160,7 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
     currentThumbnail = makeThumbnail(BOUNDS.width, BOUNDS.height); // 1440×900 == 1×
     const restore = interceptWrites();
     try {
-      const helper = new ScreenshotHelper('queue');
+      const helper = new ScreenshotHelper(undefined, process.platform === 'win32' ? 'win32' : 'darwin');
       const area = { x: 1400, y: 860, width: 40, height: 40 }; // hugs bottom-right corner
       const outPath = await helper.takeSelectiveScreenshot(area);
 
@@ -186,7 +189,7 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
     currentThumbnail = makeThumbnail(BOUNDS.width * 2, BOUNDS.height * 2); // 2880×1800 == 2×
     const restore = interceptWrites();
     try {
-      const helper = new ScreenshotHelper('queue');
+      const helper = new ScreenshotHelper(undefined, process.platform === 'win32' ? 'win32' : 'darwin');
       const area = { x: 1400, y: 860, width: 40, height: 40 };
       await helper.takeSelectiveScreenshot(area);
 
@@ -204,7 +207,7 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
     currentThumbnail = makeThumbnail(BOUNDS.width, BOUNDS.height); // 1×
     const restore = interceptWrites();
     try {
-      const helper = new ScreenshotHelper('queue');
+      const helper = new ScreenshotHelper(undefined, process.platform === 'win32' ? 'win32' : 'darwin');
       // Selection origin sits entirely off the right edge of the display → empty crop.
       const area = { x: 2000, y: 100, width: 50, height: 50 };
 
@@ -230,7 +233,7 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
     currentThumbnail = makeThumbnail(BOUNDS.width, BOUNDS.height);
     const restore = interceptWrites();
     try {
-      const helper = new ScreenshotHelper('queue');
+      const helper = new ScreenshotHelper(undefined, process.platform === 'win32' ? 'win32' : 'darwin');
       const area = { x: 100, y: 1200, width: 50, height: 50 }; // off the bottom → empty crop
 
       let caught;
@@ -256,7 +259,7 @@ describe('captureWithDesktopCapturer runtime (single display, mocked Electron)',
     currentThumbnail = makeThumbnail(BOUNDS.width, BOUNDS.height);
     const restore = interceptWrites();
     try {
-      const helper = new ScreenshotHelper('queue');
+      const helper = new ScreenshotHelper(undefined, process.platform === 'win32' ? 'win32' : 'darwin');
       const outPath = await helper.takeScreenshot(); // no area
       assert.ok(outPath);
       assert.equal(writtenFiles.length, 1);

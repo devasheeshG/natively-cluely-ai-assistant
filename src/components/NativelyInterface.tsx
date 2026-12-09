@@ -492,6 +492,8 @@ import {
 } from './overlay/audioWarningSlots.mjs';
 import { audioBannerId, pickOverlayBanners } from './overlay/overlayBannerSlots.mjs';
 import { MarkdownImage } from './MarkdownImage';
+import { UnifiedDiffBlock } from './UnifiedDiffBlock';
+import { isUnifiedDiff } from '../lib/unifiedDiff.mjs';
 import { proStandDownCopy } from './overlay/proStandDownCopy.mjs';
 import { ownKeyRefusedCopy } from './overlay/ownKeyRefusedCopy.mjs';
 import { forgetSettledSttOutages, sttReconnectingKey, sttStoppedKey } from './overlay/sttBannerKeys.mjs';
@@ -791,6 +793,7 @@ const HighlightedCode = React.memo(
     isGlassTheme,
     showCodeHeader,
   }: HighlightedCodeProps) {
+    if (isUnifiedDiff(lang, code)) return <UnifiedDiffBlock code={code} className={codeBlockClass} />;
     const isSpecialTheme = isModernTheme || isGlassTheme;
     const resolved = mapLanguageForPrism(lang, code);
     return (
@@ -972,6 +975,7 @@ export const StreamingHighlightedCode = React.memo(
     isGlassTheme,
     showCodeHeader,
   }: StreamingHighlightedCodeProps) {
+    if (isUnifiedDiff(lang, code)) return <UnifiedDiffBlock code={code} className={codeBlockClass} />;
     const isSpecialTheme = isModernTheme || isGlassTheme;
     const resolved = mapLanguageForPrism(lang, code);
     const { completedLines, partialLine } = splitStreamingCodeLines(code);
@@ -8362,6 +8366,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   // The phone took one off its tray (it shows this tray), so it leaves here.
   useEffect(() => {
     return window.electronAPI?.onPhoneMirrorDetach?.(({ path }) => {
+      window.electronAPI?.deleteScreenshot?.(path).catch(() => {});
       setAttachedContext((prev) => prev.filter((shot) => shot.path !== path));
     });
   }, []);
@@ -10418,7 +10423,7 @@ Provide only the answer, nothing else.`;
           return (
             <HighlightedCode
               key={key}
-              code={rawCode.trim()}
+              code={isUnifiedDiff(lang, rawCode) ? rawCode.replace(/\r?\n$/, '') : rawCode.trim()}
               lang={lang}
               isLightTheme={isLightTheme}
               codeTheme={codeTheme}
@@ -13263,8 +13268,14 @@ Provide only the answer, nothing else.`;
                     and closed with the card instead of jumping it. */}
                 <ScreenshotTray
                   shots={attachedContext}
-                  onRemove={(path) => setAttachedContext((prev) => prev.filter((shot) => shot.path !== path))}
-                  onClear={() => setAttachedContext([])}
+                  onRemove={(path) => {
+                    window.electronAPI?.deleteScreenshot?.(path).catch(() => {});
+                    setAttachedContext((prev) => prev.filter((shot) => shot.path !== path));
+                  }}
+                  onClear={() => {
+                    attachedContext.forEach(({ path }) => window.electronAPI?.deleteScreenshot?.(path).catch(() => {}));
+                    setAttachedContext([]);
+                  }}
                   overlayVisible={isExpanded}
                   requestHeightMotion={requestChromeHeightMotion}
                   surfaceClassName={subtleSurfaceClass}

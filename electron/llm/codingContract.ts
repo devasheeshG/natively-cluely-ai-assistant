@@ -1,3 +1,5 @@
+export const PATCH_RESPONSE_GUIDANCE = 'When asked to change existing code, give a minimal unified diff in a fenced diff block. Include known file paths, hunk headers, and enough unchanged context to locate each edit. If the screenshot hides an exact path or line number, say so and use the visible code as context. The patch format takes precedence over default full-code response formats. Only give the complete file if the user asks for it.';
+
 // electron/llm/codingContract.ts
 //
 // THE single source of truth for the coding/DSA answer structure. Every prompt

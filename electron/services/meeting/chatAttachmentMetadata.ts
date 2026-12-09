@@ -1,4 +1,4 @@
-const ATTACHMENT = /^[a-f0-9]{32}-[a-f0-9]{64}\.(png|jpg|jpeg|webp|gif)$/;
+const ATTACHMENT = /^(?:phone-|selective-|formulas-)?[a-f0-9]{32}-[a-f0-9]{64}\.(png|jpg|jpeg|webp|gif)$/;
 
 export const isChatAttachment = (value: unknown): value is string => typeof value === 'string' && ATTACHMENT.test(value);
 

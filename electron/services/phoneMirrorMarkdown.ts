@@ -20,6 +20,7 @@ import { splitGistLine, splitGistLineStreaming } from '../../src/lib/displayMark
 import { extractVisualBlocks, mentionsVisualTag } from '../../src/lib/diagram/fencedBlocks.mjs';
 import { checkDiagramSource, diagramSourceKey, diagramCardLabel, isPlaceholderDiagram } from '../../src/lib/diagram/diagramPolicy.mjs';
 import { compileVisualSource, PHONE_VISUAL_COLORS } from '../../src/lib/diagram/visualArtifact.mjs';
+import { isUnifiedDiff, diffLinesHtml } from '../../src/lib/unifiedDiff.mjs';
 
 /**
  * Where a diagram's picture comes from. The main process cannot run Mermaid
@@ -53,6 +54,9 @@ const normSource = (v: string): string => String(v ?? '').replace(/\r\n?/g, '\n'
 const IMG_DATA_URL = /^data:image\/svg\+xml;charset=utf-8,[A-Za-z0-9%._~!*'()-]+$/;
 
 function codeBlockHtml(language: string, text: string): string {
+  if (isUnifiedDiff(language, text)) {
+    return `<div class="codeblock diff-block" data-lang="diff"><div class="codeblock-head"><span>DIFF</span><button type="button" class="codeblock-copy">Copy</button></div><pre><code>${diffLinesHtml(text)}</code></pre></div>`;
+  }
   return `<div class="codeblock" data-lang="${escapeHtml(language)}">`
     + `<div class="codeblock-head"><span>${language ? escapeHtml(language) : 'code'}</span>`
     + `<button type="button" class="codeblock-copy">Copy</button></div>`

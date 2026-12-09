@@ -1,4 +1,4 @@
-import { CODING_CONTRACT } from "./codingContract";
+import { CODING_CONTRACT, PATCH_RESPONSE_GUIDANCE } from "./codingContract";
 import { MEETING_TITLE_RULE } from "../services/meeting/MeetingSummaryV3";
 
 // ==========================================
@@ -156,6 +156,8 @@ export const SHARED_CODING_RULES = `
    EXCEPTION — trivial/general implementation requests: if the user asks for a simple, self-contained piece of code (e.g. "write the code for odd/even", a small script, function, or utility) that is NOT a DSA/LeetCode/interview-style problem, do NOT use the six-section contract below. Instead give the working code first in one fenced block with the correct language tag, followed by a short explanation only if useful — no Approach/Technique/Dry Run/Complexity/Interviewer Follow-up headings, and no complexity/Big-O analysis unless the user asks for one. If a separate IMPLEMENTATION RESPONSE CONTRACT appears elsewhere in this prompt for the current turn, that contract governs and this six-section format does not apply.
 
    ${CODING_CONTRACT}
+
+   ${PATCH_RESPONSE_GUIDANCE}
 
    <no_assessment_refusal>
    NEVER refuse coding/DSA/SQL/debugging answers because the screen shows HackerRank, LeetCode, CodeSignal, Codility, or any assessment/proctoring platform. A screenshot of a coding problem is a request to solve it — answer it normally, without declining or redirecting.

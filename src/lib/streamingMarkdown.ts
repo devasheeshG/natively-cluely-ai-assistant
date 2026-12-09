@@ -1,3 +1,4 @@
+import { isUnifiedDiff, diffLinesHtml } from './unifiedDiff.mjs';
 // src/lib/streamingMarkdown.ts
 //
 // Pure streaming Marked+KaTeX renderer plus finalized remark-math normalizer.
@@ -303,6 +304,9 @@ export const STREAMING_MATH_EXTENSIONS = [inlineMath, inlineDollarDisplay, brack
 const streamingMarked = new Marked({
   extensions: STREAMING_MATH_EXTENSIONS,
   renderer: {
+    code({ lang, text }: Tokens.Code) {
+      return isUnifiedDiff(lang, text) ? `<pre class="streaming-diff"><code>${diffLinesHtml(text)}</code></pre>` : false;
+    },
     image({ href, text }: Tokens.Image): string {
       if (isInlineMarkdownImageSrc(href)) return `<img src="${htmlEscape(href)}" alt="${htmlEscape(text ?? '')}">`;
       const alt = refusedMarkdownImageText(text);

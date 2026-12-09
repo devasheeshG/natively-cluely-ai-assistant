@@ -499,19 +499,28 @@ describe('resuming a saved meeting (database)', () => {
         assert.equal(db.putMeetingChatMessage(first, { id: 'late', role: 'assistant', content: 'Do not recreate the chat' }), false);
     });
 
-    test('capture-only chats keep screenshots without asking the model', async () => {
+    test('a sent screenshot stays in its chat folder while an unsent draft is removed', async () => {
         const { SessionTracker } = require(dist('SessionTracker.js'));
         const { ScreenshotHelper } = require(dist('ScreenshotHelper.js'));
         const { ChatAttachmentStore, chatAttachmentOwner } = require(dist('services/meeting/chatAttachments.js'));
         const tracker = new SessionTracker();
         const persistence = new MeetingPersistence(tracker, llm());
         const id = persistence.beginLiveMeeting(Date.now() - 2000);
-        const screenshots = new ScreenshotHelper('queue', file => tracker.pushUsage({
-            type: 'screenshot', timestamp: Date.now(), imagePaths: [file],
-        }));
+        const screenshots = new ScreenshotHelper((ext, prefix) => persistence.allocateChatScreenshot(ext, prefix));
         const file = await screenshots.addExternalImage(Buffer.from('original image bytes'), 'png');
+        const canceled = await screenshots.addExternalImage(Buffer.from('unsent bytes'), 'png');
+        assert.equal(path.dirname(file), path.join(tmpDir, 'chat-screenshots', chatAttachmentOwner(id)));
+        assert.equal((await screenshots.deleteScreenshot(canceled)).success, true);
+        assert.equal(fs.existsSync(canceled), false);
+        assert.equal(screenshots.markSent(file), true);
+        assert.equal((await screenshots.deleteScreenshot(file)).success, false);
+        tracker.pushUsage({ type: 'screenshot', timestamp: Date.now(), imagePaths: [file] });
+        const leftInTray = await screenshots.addExternalImage(Buffer.from('left in tray'), 'png');
         await persistence.stopMeeting();
-        await fs.promises.unlink(file);
+        screenshots.clearQueues();
+        await waitFor(() => !fs.existsSync(leftInTray));
+        assert.equal(fs.existsSync(leftInTray), false);
+        assert.equal(fs.existsSync(file), true);
         const [entry] = resume.resumedChatFrom(DatabaseManager.getInstance().getMeetingDetails(id).usage);
         assert.equal(entry.answer, '');
         const store = new ChatAttachmentStore(tmpDir);

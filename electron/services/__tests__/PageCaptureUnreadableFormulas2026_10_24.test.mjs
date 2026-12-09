@@ -593,7 +593,7 @@ describe('formula images never push out the user\'s screenshots', () => {
   const image = { data: PNG, ext: 'png' };
 
   test('they join neither queue, and five screenshots stay five', async () => {
-    const helper = new ScreenshotHelper('queue');
+    const helper = new ScreenshotHelper();
     const mine = [];
     for (let i = 0; i < 5; i++) mine.push(await helper.addExternalImage(PNG, 'png'));
     const sheets = await helper.addFormulaImages([image, image, image]);
@@ -605,7 +605,7 @@ describe('formula images never push out the user\'s screenshots', () => {
   });
 
   test('each formula image keeps its range until it is deleted', async () => {
-    const helper = new ScreenshotHelper('queue');
+    const helper = new ScreenshotHelper();
     const [a, b] = await helper.addFormulaImages([{ ...image, formulas: [1, 92] }, image]);
     assert.deepEqual(helper.formulaRangeOf(a), [1, 92]);
     assert.equal(helper.formulaRangeOf(b), undefined);
@@ -621,7 +621,7 @@ describe('formula images never push out the user\'s screenshots', () => {
   });
 
   test('the newest two captures are kept on disk, older ones deleted, and clearing removes them', async () => {
-    const helper = new ScreenshotHelper('queue');
+    const helper = new ScreenshotHelper();
     const first = await helper.addFormulaImages([image]);
     const second = await helper.addFormulaImages([image, image]);
     const third = await helper.addFormulaImages([image]);

@@ -1,16 +1,3 @@
-// electron/services/__tests__/ScreenshotQueueExternalImage2026_09_27.test.mjs
-//
-// Photos and screenshots sent from the Phone Mirror page join the desktop's
-// screenshot queue through ScreenshotHelper.addExternalImage. Adding it pulled
-// the queue's "push, cap at MAX_SCREENSHOTS, delete the oldest file" code out
-// of takeScreenshot / takeSelectiveScreenshot into one enqueue() — so this
-// also covers the queue behaviour every desktop capture now goes through
-// (the capture itself needs a real screen and is not exercised here).
-//
-// Loads the REAL compiled ScreenshotHelper (or SCREENSHOT_HELPER_BUNDLE) with
-// an electron stub whose userData is a temp dir. Platform-agnostic: node:path
-// joins and fs only, same on macOS and Windows.
-
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -51,10 +38,10 @@ after(() => {
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 3), Buffer.from([0xff, 0xd9])]);
 
 describe('external images join the screenshot queue', () => {
-  test('saved under userData/screenshots with our name and extension, bytes intact', async () => {
-    const helper = new ScreenshotHelper('queue');
+  test('saved under chat-screenshots/pending with our name and extension, bytes intact', async () => {
+    const helper = new ScreenshotHelper();
     const p = await helper.addExternalImage(JPEG, 'jpg');
-    assert.equal(path.dirname(p), path.join(userDataDir, 'screenshots'));
+    assert.equal(path.dirname(p), path.join(userDataDir, 'chat-screenshots', 'pending'));
     assert.match(path.basename(p), /^[0-9a-f-]{36}\.jpg$/);
     assert.ok(fs.readFileSync(p).equals(JPEG));
     assert.deepEqual(helper.getScreenshotQueue(), [p]);
@@ -63,34 +50,31 @@ describe('external images join the screenshot queue', () => {
     helper.clearQueues();
   });
 
-  test('the queue keeps the newest five and deletes the oldest file', async () => {
-    const helper = new ScreenshotHelper('queue');
+  test('one tray retains all drafts until they are removed', async () => {
+    const helper = new ScreenshotHelper();
     const paths = [];
-    for (let i = 0; i < 7; i++) paths.push(await helper.addExternalImage(JPEG, 'jpg'));
-    assert.deepEqual(helper.getScreenshotQueue(), paths.slice(2));
-    assert.equal(fs.existsSync(paths[0]), false, 'oldest deleted');
-    assert.equal(fs.existsSync(paths[1]), false, 'second-oldest deleted');
-    for (const p of paths.slice(2)) assert.ok(fs.existsSync(p), 'newest five kept');
+    for (let i = 0; i < 25; i++) paths.push(await helper.addExternalImage(JPEG, 'jpg'));
+    assert.deepEqual(helper.getScreenshotQueue(), paths);
+    for (const file of paths) assert.ok(fs.existsSync(file));
     helper.clearQueues();
   });
 
-  test('in the solutions view they go to extra_screenshots, not the main queue', async () => {
-    const helper = new ScreenshotHelper('solutions');
-    const p = await helper.addExternalImage(JPEG, 'webp');
-    assert.equal(path.dirname(p), path.join(userDataDir, 'extra_screenshots'));
-    assert.deepEqual(helper.getExtraScreenshotQueue(), [p]);
+  test('a no-save image stays available after send, but cannot be removed from the tray', async () => {
+    const helper = new ScreenshotHelper();
+    const file = await helper.addExternalImage(JPEG, 'jpg');
+    assert.equal(helper.markSent(file), false, 'no persistent archive for this image');
     assert.deepEqual(helper.getScreenshotQueue(), []);
-    for (let i = 0; i < 6; i++) await helper.addExternalImage(JPEG, 'jpg');
-    assert.equal(helper.getExtraScreenshotQueue().length, 5, 'extra queue capped too');
-    assert.equal(fs.existsSync(p), false);
+    assert.equal((await helper.deleteScreenshot(file)).success, false);
+    assert.ok(fs.existsSync(file));
+    assert.equal((await helper.deleteScreenshot(path.join(userDataDir, 'natively.db'))).success, false);
     helper.clearQueues();
   });
 
   test('a name prefix marks where the image came from; anything path-like is refused', async () => {
-    const helper = new ScreenshotHelper('queue');
+    const helper = new ScreenshotHelper();
     const p = await helper.addExternalImage(JPEG, 'jpg', { namePrefix: 'phone-' });
     assert.match(path.basename(p), /^phone-[0-9a-f-]{36}\.jpg$/);
-    assert.equal(path.dirname(p), path.join(userDataDir, 'screenshots'));
+    assert.equal(path.dirname(p), path.join(userDataDir, 'chat-screenshots', 'pending'));
     for (const bad of ['../', 'a/b', 'x\\y', 'phone .']) {
       await assert.rejects(helper.addExternalImage(JPEG, 'jpg', { namePrefix: bad }), /Invalid image name prefix/);
     }
@@ -99,7 +83,7 @@ describe('external images join the screenshot queue', () => {
   });
 
   test('deleting one leaves the rest of the queue in order', async () => {
-    const helper = new ScreenshotHelper('queue');
+    const helper = new ScreenshotHelper();
     const a = await helper.addExternalImage(JPEG, 'jpg');
     const b = await helper.addExternalImage(JPEG, 'jpg');
     const c = await helper.addExternalImage(JPEG, 'jpg');

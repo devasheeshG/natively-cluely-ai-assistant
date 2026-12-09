@@ -647,6 +647,13 @@ export class MeetingPersistence {
         return this.liveJournal.meetingId;
     }
 
+    public allocateChatScreenshot(ext: string, prefix: string): string | null {
+        const meetingId = this.liveMeetingId;
+        const partId = this.attachmentPartId;
+        if (!meetingId || !partId || this.mustNotPersist()) return null;
+        return new ChatAttachmentStore(app.getPath('userData')).allocate(meetingId, partId, ext, prefix);
+    }
+
     public archivedScreenshotPath(source: string): string | null {
         const meetingId = this.liveMeetingId;
         const id = this.archivedScreenshotIds.get(source);

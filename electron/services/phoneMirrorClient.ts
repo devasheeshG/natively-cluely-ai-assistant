@@ -1,3 +1,4 @@
+import { isUnifiedDiff, parseUnifiedDiff, diffLinesHtml } from '../../src/lib/unifiedDiff.mjs';
 // Mobile client served by PhoneMirrorService.
 // Inlined here so it travels with the asar bundle without extra build steps.
 // Edit the template below; whitespace is preserved as written.
@@ -509,9 +510,26 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
       }
       .tx-lines { font-size: var(--type-subhead); line-height: 21px; letter-spacing: -0.012em; color: var(--label-2); overflow-wrap: anywhere; }
-      .tl { margin: 0; padding: 5px 0; transition: color var(--duration-slow) var(--ease-smooth-out); }
-      .tl.is-recent, .tl.is-live { color: var(--label); }
-      .tl-time { margin-right: 8px; font-size: var(--type-caption2); color: var(--label-3); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+      .tl {
+        display: grid; grid-template-columns: 8ch max-content minmax(0, 1fr);
+        gap: 10px; align-items: baseline; margin: 0; padding: 8px 0;
+        border-bottom: 1px solid var(--hair);
+        color: var(--label);
+      }
+      .tl-speaker { min-width: 10ch; font-size: var(--type-caption1); font-weight: 650; }
+      .tl-time { font-size: var(--type-caption2); color: var(--label-2); font-variant-numeric: tabular-nums; letter-spacing: 0; white-space: nowrap; }
+      .tl-text { min-width: 0; }
+      .tl[data-speaker="interviewer"] .tl-text,
+      .tl[data-speaker="interviewer"] .tl-speaker { color: #75e09c; }
+      @media (prefers-color-scheme: light) {
+        .tl[data-speaker="interviewer"] .tl-text,
+        .tl[data-speaker="interviewer"] .tl-speaker { color: #12662e; }
+      }
+      .tl.is-live .tl-text { font-style: italic; }
+      @media (max-width: 400px) {
+        .tl { grid-template-columns: 7ch 1fr; gap: 0 9px; }
+        .tl-text { grid-column: 2; }
+      }
       .tx-empty { margin: 0; padding: 5px 0; font-size: var(--type-subhead); line-height: 21px; color: var(--label-3); }
       .tx-grip {
         position: absolute;
@@ -801,6 +819,12 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
       }
       .content .codeblock-copy:active { background: rgba(255, 255, 255, 0.1); }
       .content .codeblock-copy.copied { color: #30d158; }
+      .content .diff-block pre { margin: 0; padding: 10px 0; overflow-x: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .content .diff-line { display: inline-block; min-width: 100%; padding: 0 12px; }
+      .content .diff-add { color: #b9f6c9; background: rgba(48, 209, 88, .14); }
+      .content .diff-remove { color: #ffc3c3; background: rgba(255, 69, 58, .14); }
+      .content .diff-hunk { color: #b9dfff; background: rgba(10, 132, 255, .12); }
+      .content .diff-header { color: #a4b3c1; }
       .content .codeblock pre {
         margin: 0;
         padding: 12px 14px 14px;
@@ -1609,6 +1633,9 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             ['f', /^\\b[A-Za-z_]\\w*(?=\\s*\\()/],
           ],
         };
+        const isUnifiedDiff = ${isUnifiedDiff.toString()};
+        const parseUnifiedDiff = ${parseUnifiedDiff.toString()};
+        const diffLinesHtml = ${diffLinesHtml.toString()};
         function highlightCode(code, lang) {
           const key = LANG_ALIAS[(lang || '').toLowerCase()] || (lang ? null : null);
           const rules = (key && HL_RULES[key]) || (lang ? HL_RULES.generic : null);
@@ -1711,12 +1738,13 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
               flushAll();
               const f = fences[parseInt(fenceMatch[1], 10)];
               const langLabel = f.lang ? esc(f.lang) : 'code';
-              const body = f.open ? esc(f.code) : highlightCode(f.code, f.lang);
+              const diff = isUnifiedDiff(f.lang, f.code);
+              const body = diff ? diffLinesHtml(f.code) : f.open ? esc(f.code) : highlightCode(f.code, f.lang);
               const trailing = f.open
                 ? '<span class="codeblock-copy" aria-hidden="true">Streaming…</span>'
                 : '<button type="button" class="codeblock-copy">Copy</button>';
               out.push(
-                '<div class="codeblock' + (f.open ? ' streaming' : '') + '" data-lang="' + esc(f.lang) + '">' +
+                '<div class="codeblock' + (diff ? ' diff-block' : '') + (f.open ? ' streaming' : '') + '" data-lang="' + esc(f.lang) + '">' +
                 '<div class="codeblock-head"><span>' + langLabel + '</span>' + trailing + '</div>' +
                 '<pre><code>' + body + '</code></pre>' +
                 '</div>'
@@ -2037,6 +2065,9 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           if (isNaN(d.getTime())) return '';
           return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         }
+        function fmtTranscriptTime(date) {
+          return isNaN(date.getTime()) ? '' : date.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
         function el(tag, cls, text) {
           var n = document.createElement(tag);
           if (cls) n.className = cls;
@@ -2117,7 +2148,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           applyDiagrams(document);
         }
         function enhanceCode(scope) {
-          Array.prototype.forEach.call(scope.querySelectorAll('.codeblock'), function (block) {
+          Array.prototype.forEach.call(scope.querySelectorAll('.codeblock:not(.diff-block)'), function (block) {
             var code = block.querySelector('pre code');
             if (!code || code.dataset.hl) return;
             code.innerHTML = highlightCode(code.textContent || '', block.dataset.lang || '');
@@ -2981,8 +3012,9 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         }
         function onTranscript(ev) {
           var text = String(ev.text || '').trim();
-          if (!text) return;
           if (ev.speaker !== 'user' && ev.speaker !== 'interviewer') return;
+          if (ev.clear) { delete txPartials[ev.speaker]; renderTranscript(); return; }
+          if (!text) return;
           var speaker = ev.speaker === 'user' ? 'Me' : 'Interviewer';
           var ts = typeof ev.ts === 'number' ? ev.ts : Date.now();
           markSpeaking();
@@ -2994,6 +3026,12 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             // A final can arrive twice (provider re-sends); keep one.
             if (!(last && last.speaker === speaker && Math.abs(last.ts - ts) <= 1000 && norm && txNorm(last.text) === norm)) txFinals.push({ text: text, ts: ts, speaker: speaker });
             if (txFinals.length > 240) txFinals.splice(0, txFinals.length - 200);
+            if (last && last.ts > ts) {
+              txFinals.sort(function (a, b) { return a.ts - b.ts; });
+              delete txPartials[ev.speaker];
+              rebuildTranscript();
+              return;
+            }
             delete txPartials[ev.speaker];
           }
           renderTranscript();
@@ -3002,7 +3040,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           function replay(s) {
             return { text: String(s.text || ''), ts: s.ts, speaker: s.speaker === 'user' ? 'Me' : 'Interviewer' };
           }
-          txFinals = (ev.segments || []).map(replay);
+          txFinals = (ev.segments || []).map(replay).sort(function (a, b) { return a.ts - b.ts; });
           txPartials = {};
           var partials = Array.isArray(ev.partials) ? ev.partials : (ev.partial ? [ev.partial] : []);
           partials.forEach(function (seg) {
@@ -3104,10 +3142,22 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             tkLine.scrollLeft = target;
           }
         }
+        function makeTranscriptRow() {
+          var row = el('p', 'tl');
+          row.append(el('time', 'tl-time'), el('span', 'tl-speaker'), el('span', 'tl-text'));
+          return row;
+        }
+        function updateTranscriptRow(row, seg) {
+          row.dataset.speaker = seg.speaker === 'Me' ? 'user' : 'interviewer';
+          var time = row.children[0], date = new Date(seg.ts);
+          time.textContent = fmtTranscriptTime(date);
+          time.dateTime = isNaN(date.getTime()) ? '' : date.toISOString();
+          row.children[1].textContent = seg.speaker;
+          row.children[2].textContent = seg.text;
+        }
         function lineEl(seg) {
-          var p = el('p', 'tl');
-          var time = el('span', 'tl-time', fmtTime(seg.ts));
-          p.append(time, document.createTextNode(seg.speaker + ': ' + seg.text));
+          var p = makeTranscriptRow();
+          updateTranscriptRow(p, seg);
           return p;
         }
         function rebuildTranscript() {
@@ -3133,10 +3183,11 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           if (lastFinal && lastFinal.el && !partials.length) lastFinal.el.classList.add('is-recent');
           partials.forEach(function (seg, index) {
             if (!txPartialRows[index]) {
-              txPartialRows[index] = el('p', 'tl is-live');
+              txPartialRows[index] = makeTranscriptRow();
+              txPartialRows[index].classList.add('is-live');
               txLines.append(txPartialRows[index]);
             }
-            txPartialRows[index].textContent = seg.speaker + ': ' + seg.text;
+            updateTranscriptRow(txPartialRows[index], seg);
           });
           while (txPartialRows.length > partials.length) txPartialRows.pop().remove();
           paintTranscriptState();
@@ -3685,8 +3736,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           copyText(parts.join(NL + NL)).then(function (ok) { showToast(ok ? 'Conversation copied' : 'Copy blocked by the browser', !ok); });
         }
         function copyTranscript() {
-          var lines = txFinals.map(function (s) { return s.speaker + ': ' + s.text; });
-          currentPartials().forEach(function (seg) { lines.push(seg.speaker + ': ' + seg.text); });
+          var lines = txFinals.concat(currentPartials()).map(function (s) { return fmtTranscriptTime(new Date(s.ts)) + ' ' + s.speaker + ': ' + s.text; });
           if (!lines.length) { showToast('No transcript yet', true); return; }
           copyText(lines.join(NL)).then(function (ok) { showToast(ok ? 'Transcript copied' : 'Copy blocked by the browser', !ok); });
         }
@@ -3735,7 +3785,9 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
               var block = btn.closest('.codeblock');
               var code = block && block.querySelector('pre code');
               if (!code) return;
-              copyText(code.textContent || '').then(function (ok) {
+              var value = code.textContent || '';
+              if (block.classList.contains('diff-block') && !value.endsWith(NL)) value += NL;
+              copyText(value).then(function (ok) {
                 if (!ok) { showToast('Copy blocked by the browser', true); return; }
                 btn.classList.add('copied');
                 swapText(btn, 'Copied');

@@ -23,6 +23,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const {
+    ElevenLabsStreamingSTT,
     elevenLabsServerError,
     elevenLabsCloseAction,
     elevenLabsServerErrorAction,
@@ -130,4 +131,30 @@ test('overlay copy: ElevenLabs quota reads as out of credits, auth_error as auth
     assert.match(auth.title, /Authentication Failed/);
     // Natively relay's own quota text is unchanged.
     assert.match(categorizeSttError('transcription_quota_exceeded').title, /Transcription Limit Reached/);
+});
+
+
+test('ElevenLabs prefers timestamped commits, falls back to the first interim time, and keeps repeated dialogue', () => {
+    const stt = new ElevenLabsStreamingSTT('test');
+    const results = [];
+    stt.on('transcript', segment => results.push(segment));
+    const now = Date.now();
+    stt.sessionOpenedAt = now - 8000;
+    stt.sentSamples = 4 * 16000;
+    stt.sentAudioAt = now;
+    stt.utteranceStartedAt = now - 1500;
+    stt.acceptCommit('Yes.', 'committed_transcript');
+    stt.acceptCommit('Yes.', 'committed_transcript_with_timestamps', [{ start: 2 }]);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].timestamp, now - 2000);
+    stt.utteranceStartedAt = now;
+    stt.acceptCommit('Yes.', 'committed_transcript');
+    stt.flushPendingCommit();
+    assert.equal(results.length, 2);
+    assert.equal(results[1].timestamp, now);
+    stt.utteranceStartedAt = now + 1;
+    stt.acceptCommit('Yes.', 'committed_transcript_with_timestamps', [{ start: 3 }]);
+    assert.equal(results.length, 2);
+    assert.equal(stt.utteranceStartedAt, now + 1);
+    stt.stop();
 });

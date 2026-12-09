@@ -38,6 +38,12 @@ export class ChatAttachmentStore {
         this.root = path.join(userData, 'chat-screenshots');
     }
 
+    allocate(meetingId: string, partId: string, ext: string, prefix: string): string {
+        const id = `${prefix}${partId}-${createHash('sha256').update(randomUUID()).digest('hex')}.${ext}`;
+        if (!isChatAttachment(id)) throw new Error('Invalid chat image filename');
+        return path.join(this.ensureFolder(meetingId), id);
+    }
+
     archive(meetingId: string, partId: string, source: string): string {
         const canonical = fs.realpathSync.native(source);
         const existingId = path.basename(canonical);
@@ -49,13 +55,7 @@ export class ChatAttachmentStore {
             || path.isAbsolute(relative) || !fs.statSync(canonical).isFile()) {
             throw new Error('Screenshot is outside application storage or is not an image');
         }
-        const root = path.join(fs.realpathSync.native(this.userData), 'chat-screenshots');
-        const folder = path.join(root, chatAttachmentOwner(meetingId));
-        fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-        if (path.relative(folder, fs.realpathSync.native(folder)) !== '') {
-            throw new Error('Chat screenshot storage resolves outside its directory');
-        }
-        const target = path.join(folder, id);
+        const target = path.join(this.ensureFolder(meetingId), id);
         // Same-volume hard links keep the original bytes without a second copy.
         // The queue can unlink its own name once the meeting stops.
         try {
@@ -67,6 +67,16 @@ export class ChatAttachmentStore {
             }
         }
         return id;
+    }
+
+    private ensureFolder(meetingId: string): string {
+        const root = path.join(fs.realpathSync.native(this.userData), 'chat-screenshots');
+        const folder = path.join(root, chatAttachmentOwner(meetingId));
+        fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+        if (path.relative(folder, fs.realpathSync.native(folder)) !== '') {
+            throw new Error('Chat screenshot storage resolves outside its directory');
+        }
+        return folder;
     }
 
     resolve(owner: string, id: string): string | null {
@@ -96,7 +106,9 @@ export class ChatAttachmentStore {
         const directory = path.join(this.root, chatAttachmentOwner(meetingId));
         if (!fs.existsSync(directory)) return;
         for (const id of fs.readdirSync(directory)) {
-            if (isChatAttachment(id) && id.startsWith(`${partId}-`)) fs.rmSync(path.join(directory, id), { force: true });
+            if (isChatAttachment(id) && id.replace(/^(?:phone-|selective-|formulas-)/, '').startsWith(`${partId}-`)) {
+                fs.rmSync(path.join(directory, id), { force: true });
+            }
         }
         if (fs.readdirSync(directory).length === 0) fs.rmdirSync(directory);
     }

@@ -10,6 +10,8 @@ import { mapLanguageForPrism, isBlockCode } from '../utils/prismLanguage';
 import { registerPrismLanguages } from '../utils/registerPrismLanguages';
 import { normalizeFinalizedMarkdownMath } from '../lib/streamingMarkdown';
 import { MarkdownImage } from './MarkdownImage';
+import { UnifiedDiffBlock } from './UnifiedDiffBlock';
+import { isUnifiedDiff } from '../lib/unifiedDiff.mjs';
 
 registerPrismLanguages();
 
@@ -51,6 +53,7 @@ export const renderChatMarkdown = (chunk: string, key: React.Key) => (
                 const resolved = mapLanguageForPrism(lang, String(children));
 
                 return isBlock ? (
+                    isUnifiedDiff(lang, String(children)) ? <UnifiedDiffBlock code={String(children).replace(/\n$/, '')} /> :
                     <div className="my-2 rounded-xl overflow-hidden border border-white/[0.08] shadow-lg bg-zinc-800/60 backdrop-blur-md">
                         <div className="bg-white/[0.04] px-3 py-1 border-b border-white/[0.08]">
                             <span className="text-[9px] uppercase tracking-widest font-semibold text-white/40 font-mono">

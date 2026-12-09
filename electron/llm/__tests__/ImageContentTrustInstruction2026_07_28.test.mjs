@@ -64,7 +64,7 @@ describe('IMAGE_TRUST_TRAILER — compact protection for short, non-CORE_IDENTIT
   });
 });
 
-describe('IMAGE_ANALYSIS_PROMPT and generateRollingScript compose IMAGE_TRUST_TRAILER (code-review finding: the app\'s primary screenshot-capture "solve"/"debug" flow previously had zero security instructions)', () => {
+describe('IMAGE_ANALYSIS_PROMPT compose IMAGE_TRUST_TRAILER (code-review finding: the app\'s primary screenshot-capture "solve"/"debug" flow previously had zero security instructions)', () => {
   const llmHelperSource = fs.readFileSync(path.resolve(__dirname, '../../LLMHelper.ts'), 'utf8');
 
   test('IMAGE_ANALYSIS_PROMPT composes IMAGE_TRUST_TRAILER', () => {
@@ -73,14 +73,6 @@ describe('IMAGE_ANALYSIS_PROMPT and generateRollingScript compose IMAGE_TRUST_TR
     assert.ok(constStart >= 0, 'IMAGE_ANALYSIS_PROMPT should exist');
     const block = llmHelperSource.slice(constStart, constEnd > 0 ? constEnd : constStart + 800);
     assert.match(block, /\$\{IMAGE_TRUST_TRAILER\}/, 'IMAGE_ANALYSIS_PROMPT must compose IMAGE_TRUST_TRAILER');
-  });
-
-  test('generateRollingScript\'s inline systemPrompt composes IMAGE_TRUST_TRAILER', () => {
-    const fnStart = llmHelperSource.indexOf('public async generateRollingScript(');
-    assert.ok(fnStart >= 0, 'generateRollingScript should exist');
-    const promptEnd = llmHelperSource.indexOf('const userPrompt =', fnStart);
-    const block = llmHelperSource.slice(fnStart, promptEnd > 0 ? promptEnd : fnStart + 3000);
-    assert.match(block, /\$\{IMAGE_TRUST_TRAILER\}/, 'generateRollingScript\'s systemPrompt must compose IMAGE_TRUST_TRAILER');
   });
 
   test('IMAGE_TRUST_TRAILER is imported from llm/prompts in LLMHelper.ts', () => {

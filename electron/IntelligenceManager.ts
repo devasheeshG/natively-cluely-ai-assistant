@@ -483,6 +483,10 @@ export class IntelligenceManager extends EventEmitter {
 
     get liveMeetingId(): string | null { return this.persistence.liveMeetingId; }
 
+    allocateChatScreenshot(ext: string, prefix: string): string | null {
+        return this.persistence.allocateChatScreenshot(ext, prefix);
+    }
+
     archivedScreenshotPath(source: string): string | null { return this.persistence.archivedScreenshotPath(source); }
 
     get resumedMeetingId(): string | null {

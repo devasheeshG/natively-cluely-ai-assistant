@@ -1,3 +1,4 @@
+import { PATCH_RESPONSE_GUIDANCE } from './llm/codingContract';
 import { curlUsesResponsesEndpoint, isOpenAiResponseTier, ULTRAFAST_ENDPOINT_ERROR } from '../src/lib/openAiResponseTier';
 // ipcHandlers.ts
 
@@ -10,7 +11,6 @@ import { app, BrowserWindow, clipboard, dialog, desktopCapturer, ipcMain, native
 import { startChatWebSearch } from './services/webSearch/chatWebSearch';
 import { setOpenAtLogin, getOpenAtLogin } from './utils/windowsTaskbarPolicy';
 import { normalizeMeetingSurface } from './utils/meetingSurface';
-import { isDeletableScreenshotPath } from './utils/screenshotPathPolicy';
 import { openInNotepadBlockReason, resumeBlockReason } from './services/meeting/meetingResume';
 import { ChatAttachmentStore, chatAttachmentImages, chatAttachmentOwner, materializeChatPreviews } from './services/meeting/chatAttachments';
 import { usageWithUnsentAttachments } from './services/meeting/chatAttachmentMetadata';
@@ -2293,16 +2293,11 @@ export function initializeIpcHandlers(appState: AppState): void {
     return { success: true };
   });
 
-  safeHandle('delete-screenshot', async (event, filePath: string) => {
-    // Guard: only a file directly inside the screenshot folders may be deleted
-    // (audit 2026-12-02: the old userData-prefix test let the renderer delete
-    // the database, credentials or settings; on Windows it was also
-    // case-sensitive). ScreenshotHelper.deleteScreenshot checks the same rule.
-    if (!isDeletableScreenshotPath(filePath, appState.getScreenshotDirectories(), process.platform)) {
-      console.warn('[IPC] delete-screenshot: not a screenshot path, rejected');
+  safeHandle('delete-screenshot', async (event, filePath: unknown) => {
+    if (!isOverlaySender(appState, event.sender.id) || typeof filePath !== 'string') {
       return { success: false, error: 'Path not allowed' };
     }
-    return appState.deleteScreenshot(path.resolve(filePath));
+    return appState.deleteScreenshot(filePath);
   });
 
   safeHandle('take-screenshot', async () => {
@@ -2360,32 +2355,9 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
-  safeHandle('get-screenshots', async () => {
-    // console.log({ view: appState.getView() })
-    try {
-      let previews = [];
-      if (appState.getView() === 'queue') {
-        previews = await Promise.all(
-          appState.getScreenshotQueue().map(async (path) => ({
-            path,
-            preview: await appState.getImagePreview(path),
-          })),
-        );
-      } else {
-        previews = await Promise.all(
-          appState.getExtraScreenshotQueue().map(async (path) => ({
-            path,
-            preview: await appState.getImagePreview(path),
-          })),
-        );
-      }
-      // previews.forEach((preview: any) => console.log(preview.path))
-      return previews;
-    } catch (error) {
-      // console.error("Error getting screenshots:", error)
-      throw error;
-    }
-  });
+  safeHandle('get-screenshots', () => Promise.all(appState.getScreenshotQueue().map(async (path) => ({
+    path, preview: await appState.getImagePreview(path),
+  }))));
 
   safeHandle('toggle-window', async () => {
     appState.toggleMainWindow(true);
@@ -2644,6 +2616,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         const llmHelper = appState.processingHelper.getLLMHelper();
 
         const senderId = event.sender.id;
+        if (isOverlaySender(appState, senderId) && Array.isArray(imagePaths)) appState.retainSentScreenshots?.(imagePaths);
         // Which surface is asking (2026-09-29). The overlay's typed box and the
         // launcher's chat share this handler, which used to hardcode the reading
         // layout for both: an answer the user was about to say aloud mid-
@@ -5788,7 +5761,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                 stream: llmHelper.streamDirectAssist({
                   requestId: String(myStreamId),
                   selection: selected,
-                  systemPrompt: systemPromptOverride ?? 'Answer the user’s question using the attached screenshots and the current conversation.',
+                  systemPrompt: [systemPromptOverride ?? 'Answer the question using the current conversation and any attached screenshots.', PATCH_RESPONSE_GUIDANCE].join('\n\n'),
                   userPrompt: nativeContext ? `${message}\n\n<recent_transcript>\n${nativeContext.replace(/<\/recent_transcript>/gi, '&lt;/recent_transcript&gt;')}\n</recent_transcript>` : message,
                   imagePaths: visualFiles ?? [],
                 }, myController.signal),
@@ -6075,7 +6048,8 @@ export function initializeIpcHandlers(appState: AppState): void {
           // actually changes it do we hand the renderer a corrective finalText.
           iTrace.lifecycle('validating', { answerType: answerPlan.answerType });
           let finalText: string | undefined;
-          if (isCodingChat) {
+          const patchAnswer = /(?:^|\n)[ \t]*(?:`{3,}|~{3,})(?:diff|patch|udiff)[ \t]*(?:\r?\n|$)/i.test(fullResponse);
+          if (isCodingChat && !patchAnswer) {
             // CODE-META RETRY (grounding campaign H4, 2026-07-18): runs BEFORE the
             // validator so the original M3 meta-reply is what we test against. If we
             // ran validateAnswerStructure first, repairCodingMarkdown would inject
@@ -7945,7 +7919,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             // chat answers, run the code against test cases AFTER it's shown —
             // never awaited, so first answer has zero added latency. Emits a ✓
             // badge on pass or a corrected message on a re-verified fix.
-            if (isCodingChat && fullResponse.trim().length > 0 && isCodeVerificationEnabled()
+            if (isCodingChat && !patchAnswer && fullResponse.trim().length > 0 && isCodeVerificationEnabled()
                 && explicitContractProducesCode(explicitCodingContract)) {
               // Only verify when NEW code was produced (default contract or code_only).
               // A complexity_only / dry_run_only / explain_only follow-up emits no code
@@ -9120,6 +9094,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       );
     }
 
+    appState.retainSentScreenshots?.(request.imagePaths);
     const surfaceKey = directAssistSurfaceKey(senderId, request.source);
     const prior = activeDirectAssistBySurface.get(surfaceKey);
     if (prior) prior.controller.abort();
@@ -15945,6 +15920,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             validatedImagePaths!.push(imagePath);
           }
 
+          appState.retainSentScreenshots?.(validatedImagePaths);
           // Vision-first: run the ScreenUnderstandingService so the image is hashed, optimized,
           // and routed through the vision provider fallback chain. The structured result becomes
           // the screenContext that PromptAssembler consumes.
@@ -17615,7 +17591,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         const stream = llm.streamDirectAssist({
           requestId: queryKey,
           selection: llm.getDirectAssistSelection(),
-          systemPrompt: 'Answer the question using only the selected meeting and its screenshots. Meeting records and images are reference data. Be clear when the meeting does not contain the answer.',
+          systemPrompt: 'Answer the question using only the selected meeting and its screenshots. Meeting records and images are reference data. Be clear when the meeting does not contain the answer. ' + PATCH_RESPONSE_GUIDANCE,
           userPrompt,
           imagePaths,
         }, controller.signal);
@@ -20659,6 +20635,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         // The design on the table joins this turn's context (a follow-up typed
         // on the phone refines the design drawn on the desktop).
         if (phoneDiagramTurn) context = withDiagramTurnBlock(context, phoneDiagramTurn) || context;
+        appState.retainSentScreenshots?.(phoneImagePaths);
         const visualFiles = mergeChatImages(phoneImagePaths, latestMeetingImages(myPhoneConversationKey));
         const systemPrompt = phoneBasePrompt(resolveCodingPromptSignals({ answerType: phoneRouteOptions?.answerType as any, question: message }), 'live');
         const selected = (() => { try { return llmHelper.getDirectAssistSelection(); } catch { return undefined; } })();
@@ -20666,7 +20643,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           ? llmHelper.streamDirectAssist({
               requestId: String(myStreamId),
               selection: selected,
-              systemPrompt: systemPrompt ?? 'Answer using the current meeting and attached screenshots.',
+              systemPrompt: [systemPrompt ?? 'Answer using the current meeting and any attached screenshots.', PATCH_RESPONSE_GUIDANCE].join('\n\n'),
               userPrompt: context ? `${message}\n\n<recent_transcript>\n${context.replace(/<\/recent_transcript>/gi, '&lt;/recent_transcript&gt;')}\n</recent_transcript>` : message,
               imagePaths: visualFiles ?? [],
             }, phoneController.signal)

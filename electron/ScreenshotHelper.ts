@@ -8,7 +8,6 @@ import util from "util"
 import sharp, { type OverlayOptions } from "sharp"
 import { exec as execShell } from "child_process"
 import { FORMULA_IMAGE_PREFIX } from "./services/formulaScreenshotHandoff"
-import { isDeletableScreenshotPath } from "./utils/screenshotPathPolicy"
 
 // Module-level: promisified shell exec created once per process lifetime.
 // Uses the shell-capable exec variant (not execFile) because Linux screenshot
@@ -480,7 +479,6 @@ export async function captureWindowThumbnail(titles: string[], maxEdge: number =
 
 export class ScreenshotHelper {
   private screenshotQueue: string[] = []
-  private extraScreenshotQueue: string[] = []
   // The extension's formula images (#645), one list per capture, kept apart
   // from the queues so they never push out the user's own screenshots.
   private formulaImageCaptures: string[][] = []
@@ -491,27 +489,47 @@ export class ScreenshotHelper {
   private readonly MAX_FORMULA_IMAGE_CAPTURES = 2
 
   private readonly screenshotDir: string
-  private readonly extraScreenshotDir: string
 
-  private view: "queue" | "solutions" = "queue"
+  private readonly drafts = new Set<string>();
+  private readonly durableFiles = new Set<string>();
+  private readonly temporarySentFiles = new Set<string>();
+  private captureGeneration = 0;
 
-  constructor(view: "queue" | "solutions" = "queue", private readonly onCapture?: (file: string) => void) {
-    this.view = view
+  constructor(
+    private readonly allocateChatPath?: (ext: string, prefix: string) => string | null,
+    private readonly platform = process.platform,
+  ) {
+    this.screenshotDir = path.join(app.getPath("userData"), "chat-screenshots", "pending");
+  }
 
-    // Initialize directories
-    this.screenshotDir = path.join(app.getPath("userData"), "screenshots")
-    this.extraScreenshotDir = path.join(
-      app.getPath("userData"),
-      "extra_screenshots"
-    )
+  private beginCapture(ext: string, prefix = '') {
+    const durablePath = this.allocateChatPath?.(ext, prefix);
+    if (!durablePath) fs.mkdirSync(this.screenshotDir, { recursive: true, mode: 0o700 });
+    return {
+      file: durablePath || path.join(this.screenshotDir, prefix + uuidv4() + '.' + ext),
+      durable: Boolean(durablePath),
+      generation: this.captureGeneration,
+    };
+  }
 
-    // Create directories if they don't exist
-    if (!fs.existsSync(this.screenshotDir)) {
-      fs.mkdirSync(this.screenshotDir)
+  private finishCapture({ file, durable, generation }: ReturnType<ScreenshotHelper['beginCapture']>, track = true): string {
+    if (generation !== this.captureGeneration) {
+      fs.rmSync(file, { force: true });
+      throw new Error('The chat ended before the screenshot finished.');
     }
-    if (!fs.existsSync(this.extraScreenshotDir)) {
-      fs.mkdirSync(this.extraScreenshotDir)
-    }
+    if (durable) this.durableFiles.add(file);
+    this.drafts.add(file);
+    if (track) this.screenshotQueue.push(file);
+    return file;
+  }
+
+  /** A sent path can still be read in follow-ups, but is no longer removable from the tray. */
+  public markSent(file: string): boolean {
+    if (!this.drafts.delete(file)) return false;
+    this.screenshotQueue = this.screenshotQueue.filter(item => item !== file);
+    if (this.durableFiles.delete(file)) return true;
+    this.temporarySentFiles.add(file);
+    return false;
   }
 
   /**
@@ -703,76 +721,40 @@ export class ScreenshotHelper {
     if (!outputPath.startsWith(userDataDir)) {
       throw new Error(`[ScreenshotHelper] Refusing shell command for path outside userData: ${outputPath}`);
     }
-    const safePath = outputPath.replace(/"/g, '\\"');
-    const platform = process.platform;
+    const safePath = "'" + outputPath.replace(/'/g, "'\\''") + "'";
+    const platform = this.platform;
     if (platform === 'linux') {
       return interactive
-        ? `gnome-screenshot -a -f "${safePath}" 2>/dev/null || scrot -s "${safePath}" 2>/dev/null || import "${safePath}"`
-        : `gnome-screenshot -f "${safePath}" 2>/dev/null || scrot "${safePath}" 2>/dev/null || import -window root "${safePath}"`;
+        ? `gnome-screenshot -a -f ${safePath} 2>/dev/null || scrot -s ${safePath} 2>/dev/null || import ${safePath}`
+        : `gnome-screenshot -f ${safePath} 2>/dev/null || scrot ${safePath} 2>/dev/null || import -window root ${safePath}`;
     }
     throw new Error(`Unsupported platform for screenshots: ${platform}`);
   }
 
   public async takeScreenshot(preferredDisplay?: Electron.Display): Promise<string> {
+    const capture = this.beginCapture('png');
     try {
-      console.log('[ScreenshotHelper] Taking screenshot...');
-
-      let screenshotPath = ""
-
-      if (this.view === "queue") {
-        screenshotPath = path.join(this.screenshotDir, `${uuidv4()}.png`)
-        console.log(`[ScreenshotHelper] Using queue directory: ${screenshotPath}`);
-        // Both desktop platforms capture via desktopCapturer, and BOTH must
-        // forward preferredDisplay. main.ts already resolves the display the
-        // overlay / meeting is on (getTargetDisplayForFullScreenshot) and passes
-        // it in; the old win32 branch dropped the argument, so the capture fell
-        // through to screen.getPrimaryDisplay() and a multi-monitor Windows user
-        // silently sent the model their PRIMARY screen instead of the one the
-        // meeting was on. (Selective/cropper capture was unaffected — it passes
-        // an explicit area, which routes through getDisplayContainingRect.)
-        if (process.platform === 'darwin' || process.platform === 'win32') {
-          await this.captureWithDesktopCapturer(screenshotPath, undefined, preferredDisplay);
-        } else {
-          await shellExecAsync(this.getScreenshotCommand(screenshotPath, false))
-        }
-
-        this.enqueue(screenshotPath, 'queue')
+      if (this.platform === 'darwin' || this.platform === 'win32') {
+        await this.captureWithDesktopCapturer(capture.file, undefined, preferredDisplay);
       } else {
-        screenshotPath = path.join(this.extraScreenshotDir, `${uuidv4()}.png`)
-        console.log(`[ScreenshotHelper] Using extra screenshots directory: ${screenshotPath}`);
-        // Both desktop platforms capture via desktopCapturer, and BOTH must
-        // forward preferredDisplay. main.ts already resolves the display the
-        // overlay / meeting is on (getTargetDisplayForFullScreenshot) and passes
-        // it in; the old win32 branch dropped the argument, so the capture fell
-        // through to screen.getPrimaryDisplay() and a multi-monitor Windows user
-        // silently sent the model their PRIMARY screen instead of the one the
-        // meeting was on. (Selective/cropper capture was unaffected — it passes
-        // an explicit area, which routes through getDisplayContainingRect.)
-        if (process.platform === 'darwin' || process.platform === 'win32') {
-          await this.captureWithDesktopCapturer(screenshotPath, undefined, preferredDisplay);
-        } else {
-          await shellExecAsync(this.getScreenshotCommand(screenshotPath, false))
-        }
-
-        this.enqueue(screenshotPath, 'extra')
+        await shellExecAsync(this.getScreenshotCommand(capture.file, false));
       }
-
-      console.log(`[ScreenshotHelper] Screenshot successful: ${screenshotPath}`);
-      return screenshotPath
+      return this.finishCapture(capture);
     } catch (error) {
-      console.error('[ScreenshotHelper] Failed to take screenshot:', error);
-      throw new Error(`Failed to take screenshot: ${error instanceof Error ? error.message : String(error)}`)
+      await fs.promises.rm(capture.file, { force: true }).catch(() => {});
+      throw error;
     }
   }
 
   public async takeSelectiveScreenshot(captureArea?: Electron.Rectangle): Promise<string> {
+    const capture = this.beginCapture('png', 'selective-');
     try {
       console.log('[ScreenshotHelper] Taking selective screenshot...');
       console.log(`[ScreenshotHelper] Capture area: ${captureArea ? JSON.stringify(captureArea) : 'user selection'}`);
 
-      const screenshotPath = path.join(this.screenshotDir, `selective-${uuidv4()}.png`)
+      const screenshotPath = capture.file
 
-      if ((process.platform === 'win32' || process.platform === 'darwin') && captureArea) {
+      if ((this.platform === 'win32' || this.platform === 'darwin') && captureArea) {
         // Check if selection spans multiple displays
         const isMulti = isMultiDisplaySelection(captureArea);
 
@@ -783,7 +765,7 @@ export class ScreenshotHelper {
           console.log('[ScreenshotHelper] Selection within single display - using standard capture');
           await this.captureWithDesktopCapturer(screenshotPath, captureArea);
         }
-      } else if (process.platform === 'linux') {
+      } else if (this.platform === 'linux') {
         // Linux: use interactive selection command
         console.log('[ScreenshotHelper] Using interactive selection');
         try {
@@ -804,21 +786,11 @@ export class ScreenshotHelper {
 
       console.log(`[ScreenshotHelper] Selective screenshot successful: ${screenshotPath}`);
 
-      // Add to queue so it appears in getScreenshots()
-      this.enqueue(screenshotPath, 'queue')
-
-      return screenshotPath
+      return this.finishCapture(capture);
     } catch (error) {
-      console.error('[ScreenshotHelper] Failed to take selective screenshot:', error);
+      await fs.promises.rm(capture.file, { force: true }).catch(() => {});
       throw error
     }
-  }
-
-  /** Keep the active capture available until the chat saves or clears it. */
-  private enqueue(imagePath: string, which: 'queue' | 'extra'): void {
-    const queue = which === 'queue' ? this.screenshotQueue : this.extraScreenshotQueue;
-    queue.push(imagePath);
-    this.onCapture?.(imagePath);
   }
 
   /**
@@ -837,12 +809,9 @@ export class ScreenshotHelper {
     // file name, never a path.
     const prefix = opts.namePrefix ?? ''
     if (!/^[a-z0-9-]*$/i.test(prefix)) throw new Error(`Invalid image name prefix: ${prefix}`)
-    const which = this.view === 'queue' ? 'queue' : 'extra'
-    const dir = which === 'queue' ? this.screenshotDir : this.extraScreenshotDir
-    const imagePath = path.join(dir, `${prefix}${uuidv4()}.${ext}`)
-    await fs.promises.writeFile(imagePath, data)
-    this.enqueue(imagePath, which)
-    return imagePath
+    const capture = this.beginCapture(ext, prefix);
+    await fs.promises.writeFile(capture.file, data);
+    return this.finishCapture(capture);
   }
 
   /**
@@ -853,24 +822,23 @@ export class ScreenshotHelper {
   public async addFormulaImages(
     images: Array<{ data: Buffer; ext: 'jpg' | 'png' | 'webp'; formulas?: [number, number] }>,
   ): Promise<string[]> {
-    const dir = this.view === 'queue' ? this.screenshotDir : this.extraScreenshotDir
-    const paths: string[] = []
+    const paths: string[] = [];
     try {
       for (const image of images) {
-        const imagePath = path.join(dir, `${FORMULA_IMAGE_PREFIX}${uuidv4()}.${image.ext}`)
-        await fs.promises.writeFile(imagePath, image.data)
-        paths.push(imagePath)
-        if (image.formulas) this.formulaImageRanges.set(imagePath, image.formulas)
+        const capture = this.beginCapture(image.ext, FORMULA_IMAGE_PREFIX);
+        await fs.promises.writeFile(capture.file, image.data);
+        const imagePath = this.finishCapture(capture, false);
+        paths.push(imagePath);
+        if (image.formulas) this.formulaImageRanges.set(imagePath, image.formulas);
       }
     } catch (error) {
-      paths.forEach((p) => this.formulaImageRanges.delete(p))
-      await Promise.all(paths.map((p) => fs.promises.unlink(p).catch(() => {})))
-      throw error
+      await Promise.all(paths.map(file => this.deleteScreenshot(file)));
+      throw error;
     }
     this.formulaImageCaptures.push(paths)
     const removed = this.formulaImageCaptures.splice(0, Math.max(0, this.formulaImageCaptures.length - this.MAX_FORMULA_IMAGE_CAPTURES)).flat()
     removed.forEach((p) => this.formulaImageRanges.delete(p))
-    await Promise.all(removed.map((p) => fs.promises.unlink(p).catch(() => {})))
+    await Promise.all(removed.map(file => this.deleteScreenshot(file)))
     return paths
   }
 
@@ -879,51 +847,20 @@ export class ScreenshotHelper {
     return this.formulaImageRanges.get(imagePath)
   }
 
-  public getView(): "queue" | "solutions" {
-    return this.view
-  }
-
-  public setView(view: "queue" | "solutions"): void {
-    this.view = view
-  }
-
   public getScreenshotQueue(): string[] {
-    return this.screenshotQueue
-  }
-
-  public getExtraScreenshotQueue(): string[] {
-    return this.extraScreenshotQueue
+    return this.screenshotQueue;
   }
 
   public clearQueues(): void {
-    // Clear screenshotQueue
-    this.screenshotQueue.forEach((screenshotPath) => {
-      fs.unlink(screenshotPath, (err) => {
-        if (err) {
-          // console.error(`Error deleting screenshot at ${screenshotPath}:`, err)
-        }
-      })
-    })
-    this.screenshotQueue = []
-
-    // Clear extraScreenshotQueue
-    this.extraScreenshotQueue.forEach((screenshotPath) => {
-      fs.unlink(screenshotPath, (err) => {
-        if (err) {
-          // console.error(
-          //   `Error deleting extra screenshot at ${screenshotPath}:`,
-          //   err
-          // )
-        }
-      })
-    })
-    this.extraScreenshotQueue = []
-
-    this.formulaImageCaptures.flat().forEach((imagePath) => {
-      fs.unlink(imagePath, () => {})
-    })
-    this.formulaImageCaptures = []
-    this.formulaImageRanges.clear()
+    this.captureGeneration++;
+    for (const file of this.drafts) fs.unlink(file, () => {});
+    for (const file of this.temporarySentFiles) fs.unlink(file, () => {});
+    this.drafts.clear();
+    this.durableFiles.clear();
+    this.temporarySentFiles.clear();
+    this.screenshotQueue = [];
+    this.formulaImageCaptures = [];
+    this.formulaImageRanges.clear();
   }
 
   /**
@@ -986,36 +923,19 @@ export class ScreenshotHelper {
     throw new Error(`Failed to read screenshot after ${maxRetries} retries (${maxRetries * delay}ms): ${filepath}`)
   }
 
-  /** The folders this helper writes screenshots to; nothing else may be deleted. */
-  public getScreenshotDirectories(): string[] {
-    return [this.screenshotDir, this.extraScreenshotDir]
-  }
-
-  public async deleteScreenshot(
-    path: string
-  ): Promise<{ success: boolean; error?: string }> {
-    if (!isDeletableScreenshotPath(path, this.getScreenshotDirectories(), process.platform)) {
-      console.warn('[ScreenshotHelper] deleteScreenshot: path is not a screenshot, refused')
-      return { success: false, error: 'Path not allowed' }
-    }
+  public async deleteScreenshot(file: string): Promise<{ success: boolean; error?: string }> {
+    if (!this.drafts.has(file)) return { success: false, error: 'Only draft screenshots can be removed.' };
     try {
-      await fs.promises.unlink(path)
-      this.formulaImageCaptures = this.formulaImageCaptures.map((paths) => paths.filter((p) => p !== path))
-      this.formulaImageRanges.delete(path)
-      if (this.view === "queue") {
-        this.screenshotQueue = this.screenshotQueue.filter(
-          (filePath) => filePath !== path
-        )
-      } else {
-        this.extraScreenshotQueue = this.extraScreenshotQueue.filter(
-          (filePath) => filePath !== path
-        )
-      }
-      return { success: true }
+      // Claim it before awaiting the filesystem so a concurrent Send cannot mark it as sent.
+      this.drafts.delete(file);
+      this.durableFiles.delete(file);
+      this.screenshotQueue = this.screenshotQueue.filter(item => item !== file);
+      this.formulaImageRanges.delete(file);
+      await fs.promises.rm(file, { force: true });
+      return { success: true };
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      console.warn('[ScreenshotHelper] deleteScreenshot failed:', msg);
-      return { success: false, error: msg };
+      this.drafts.add(file);
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 }

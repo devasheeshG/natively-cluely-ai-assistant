@@ -125,13 +125,12 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
         format: () => ({ sampleRate: this.inputSampleRate, channels: 1 }),
         sink: (pcm) => this.sendAudio(pcm),
     });
-    // With include_timestamps the server can report one commit as both
-    // committed_transcript and committed_transcript_with_timestamps; emit it once.
-    // The two land back to back, so a short window — a speaker who genuinely
-    // repeats a phrase ("Yes." ... "Yes.") a moment later is not swallowed.
-    private lastCommittedText = '';
-    private lastCommittedAt = 0;
-    
+    private lastCommit: { text: string; kind: string; at: number } | undefined;
+    private pendingCommit: { text: string; timer: NodeJS.Timeout } | undefined;
+    private utteranceStartedAt: number | undefined;
+    private sentSamples = 0;
+    private sentAudioAt = 0;
+
     private debugMessageCount = 0;
 
     constructor(apiKey: string) {
@@ -187,6 +186,7 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
 
     public stop(): void {
         this.shouldReconnect = false;
+        this.flushPendingCommit();
         this.silenceTail.cancel();
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
@@ -243,6 +243,8 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
                 Buffer.from(combined.buffer, combined.byteOffset, combined.byteLength).toString('base64'),
                 false,
             )));
+            this.sentSamples += combined.length;
+            this.sentAudioAt = Date.now();
             console.log('[ElevenLabsStreaming] Finalize — flushed pending accumulator');
         } catch (err) {
             console.error('[ElevenLabsStreaming] Finalize flush failed:', err);
@@ -270,12 +272,54 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
         };
     }
 
-    private emitCommitted(text: string): void {
+    private flushPendingCommit(): void {
+        const pending = this.pendingCommit;
+        if (!pending) return;
+        this.pendingCommit = undefined;
+        clearTimeout(pending.timer);
+        this.emitCommitted(pending.text, 'committed_transcript');
+    }
+
+    private acceptCommit(text: string, kind: string, words?: Array<{ start?: number }>): void {
+        const last = this.lastCommit;
+        if (kind === 'committed_transcript_with_timestamps') {
+            if (this.pendingCommit?.text === text) {
+                clearTimeout(this.pendingCommit.timer);
+                this.pendingCommit = undefined;
+                this.emitCommitted(text, kind, words, true);
+                return;
+            }
+            if (last?.kind === 'committed_transcript' && last.text === text && Date.now() - last.at < 1500) {
+                this.lastCommit = undefined;
+                return;
+            }
+            this.flushPendingCommit();
+            this.emitCommitted(text, kind, words);
+            return;
+        }
+        if (last?.kind === 'committed_transcript_with_timestamps' && last.text === text
+            && this.utteranceStartedAt === undefined && Date.now() - last.at < 1500) {
+            this.lastCommit = undefined;
+            return;
+        }
+        this.flushPendingCommit();
+        // Give the provider's additional timestamped frame a short head start.
+        this.pendingCommit = { text, timer: setTimeout(() => this.flushPendingCommit(), 140) };
+    }
+
+    private emitCommitted(text: string, kind: string, words?: Array<{ start?: number }>, paired = false): void {
         const now = Date.now();
-        if (text === this.lastCommittedText && now - this.lastCommittedAt < 1500) return;
-        this.lastCommittedText = text;
-        this.lastCommittedAt = now;
-        this.emit('transcript', { text, isFinal: true, confidence: 1.0 });
+        // Once matched, this pair cannot consume an identical next utterance.
+        this.lastCommit = paired ? undefined : { text, kind, at: now };
+        const start = words?.find(word => typeof word.start === 'number' && Number.isFinite(word.start))?.start;
+        const audioTimestamp = start !== undefined && this.sentAudioAt
+            ? this.sentAudioAt - (this.sentSamples / this.targetSampleRate - start) * 1000
+            : undefined;
+        const timestamp = audioTimestamp !== undefined && audioTimestamp >= this.sessionOpenedAt && audioTimestamp <= now
+            ? Math.round(audioTimestamp)
+            : this.utteranceStartedAt ?? now;
+        this.utteranceStartedAt = undefined;
+        this.emit('transcript', { text, isFinal: true, confidence: 1.0, timestamp });
     }
 
     /**
@@ -359,6 +403,8 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
                 // Use the snapshot captured earlier to avoid null-dereference from concurrent close
                 if (ws && ws.readyState === WebSocket.OPEN) {
                     ws.send(JSON.stringify(this.audioMessage(base64, false)));
+                    this.sentSamples += combined.length;
+                    this.sentAudioAt = Date.now();
                 }
             }
         } catch (err) {
@@ -406,6 +452,10 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
             // proven healthy, not on open: a server that accepts and closes at
             // once must still back off.
             this.sessionOpenedAt = Date.now();
+            this.sentSamples = 0;
+            this.sentAudioAt = 0;
+            this.lastCommit = undefined;
+            this.utteranceStartedAt = undefined;
             console.log('[ElevenLabsStreaming] Connected');
 
             // Note: ElevenLabs requires waiting for 'session_started' before sending audio.
@@ -444,17 +494,20 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
 
                     case 'partial_transcript':
                         if (msg.text) {
+                            this.flushPendingCommit();
+                            this.utteranceStartedAt ??= Date.now();
                             this.emit('transcript', { 
-                                text: msg.text, 
-                                isFinal: false, 
-                                confidence: 1.0 
+                                text: msg.text,
+                                timestamp: this.utteranceStartedAt,
+                                isFinal: false,
+                                confidence: 1.0
                             });
                         }
                         break;
 
                     case 'committed_transcript':
                     case 'committed_transcript_with_timestamps':
-                        if (msg.text) this.emitCommitted(msg.text);
+                        if (msg.text) this.acceptCommit(msg.text, msgType, Array.isArray(msg.words) ? msg.words : undefined);
                         break;
 
                     default:
@@ -470,6 +523,7 @@ export class ElevenLabsStreamingSTT extends EventEmitter {
         });
 
         this.ws.on('close', (code, reason) => {
+            this.flushPendingCommit();
             // Null out the ws reference immediately to prevent stale reuse
             this.ws = null;
             this.isConnecting = false;
