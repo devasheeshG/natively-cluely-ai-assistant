@@ -2000,10 +2000,22 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         var unseen = 0;
         function distanceFromBottom() { return feed.scrollHeight - feed.clientHeight - feed.scrollTop; }
         var stuckAt = -1;          // where stick() last put the feed
-        function stick() {
+        function stick(force) {
+          if (force) {
+            pinned = true;
+            unseen = 0;
+          }
           if (!pinned) return;
+          // WebKit can update scrollTop before delivering the scroll event.
+          // Check the actual position before a new row or resize can pull it back.
+          if (!force && feed.scrollTop < stuckAt - 2 && distanceFromBottom() >= 64) {
+            pinned = false;
+            updateJump();
+            return;
+          }
           feed.scrollTop = feed.scrollHeight;
           stuckAt = feed.scrollTop;
+          if (force) updateJump();
         }
         // Keep following for the length of a height animation.
         function followFor(ms) {
@@ -2024,8 +2036,8 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           updateJump();
         }, { passive: true });
         function noteNewContent() {
-          if (pinned) stick();
-          else { unseen++; updateJump(); }
+          stick();
+          if (!pinned) { unseen++; updateJump(); }
         }
         // Rows grow after they are placed: a picture decodes, an answer
         // streams. While pinned, follow the feed's own growth, not only new rows.
@@ -2040,6 +2052,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         jump.addEventListener('click', function () {
           pinned = true;
           unseen = 0;
+          stuckAt = -1;
           feed.scrollTo({ top: feed.scrollHeight, behavior: reduceMotion.matches ? 'auto' : 'smooth' });
           updateJump();
         });
@@ -2442,8 +2455,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             feedInner.appendChild(node);
           });
           updateEmpty();
-          pinned = true;
-          stick();
+          stick(true);
         }
 
         var emptyShown = false;
@@ -2503,8 +2515,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           if (existing) return existing;
           var entry = { key: 'p:' + (++localSeq), t: Date.now(), kind: 'pending', action: action, label: label, expect: expect, local: true };
           appendEntry(entry);
-          pinned = true;
-          stick();
+          stick(true);
           entry.timer = setTimeout(function () { expirePending(entry); }, PENDING_TIMEOUT_MS);
           return entry;
         }
@@ -2575,8 +2586,6 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           // overlay shows, until the first words stream in under the same id.
           if (ev.awaiting) {
             appendEntry(awaitingEntry(String(ev.id).replace(/^u:/, ''), Date.now()));
-            pinned = true;
-            stick();
           }
         }
         function awaitingEntry(streamId, t) {
@@ -3520,7 +3529,6 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           autoGrow();
           paintControls();
           flashIcon(sendBtn, 900);
-          pinned = true;
           appendEntry(entry);
           armDelivery(entry);
           addPending('chat', '', null);
@@ -3655,8 +3663,8 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         function sendImageFile(file) {
           return prepareImage(file).then(function (prepared) {
             var entry = { key: 'img:' + (++localSeq), t: Date.now(), kind: 'image', local: true, state: 'sending', blob: prepared.blob, thumb: prepared.thumb };
-            pinned = true;
             appendEntry(entry);
+            stick(true);
             return uploadImage(entry);
           }, function () {
             showToast('Couldn’t read that image', true);

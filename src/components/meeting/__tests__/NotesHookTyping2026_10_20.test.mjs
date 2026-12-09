@@ -120,7 +120,10 @@ test("laid out like Granola's: neutral with pastel accents, serif title, Today +
   assert.match(controls, /choices \? setOpen[\s\S]{0,80}: openAudioSettings\(\)/);
   // Main: the switch is queued (each one rebuilds the native mic capture) and only runs in a meeting.
   const main = read('electron/main.ts');
-  assert.match(main, /public switchMeetingInputDevice\(deviceId: string \| null\): Promise<boolean> \{[\s\S]{0,300}isInternalCaptureDevice\(deviceId\)[\s\S]{0,200}if \(!this\.isMeetingActive\) return false;[\s\S]{0,900}await this\.reconfigureAudio\(deviceId, this\._lastRequestedOutputDeviceId\);[\s\S]{0,100}this\._inputSwitchChain\.then\(run, run\)/);
+  const switchMic = main.slice(main.indexOf('public switchMeetingInputDevice('), main.indexOf('public setRecognitionLanguage('));
+  assert.match(switchMic, /isInternalCaptureDevice\(deviceId\)/);
+  assert.match(switchMic, /if \(!this\.isMeetingActive\) return false;[\s\S]*if \(this\._meetingWithoutAudio\) \{[\s\S]*return false;[\s\S]*await this\.reconfigureAudio\(deviceId, this\._lastRequestedOutputDeviceId\);/);
+  assert.match(switchMic, /this\._inputSwitchChain\.then\(run, run\)/);
   assert.match(read('electron/ipcHandlers.ts'), /safeHandle\('meeting:set-input-device'/);
   assert.match(read('electron/preload.ts'), /setMeetingInputDevice: \(deviceId: string \| null\) => ipcRenderer\.invoke\('meeting:set-input-device', deviceId\)/);
   assert.match(page, /placeholder=\{turns\.length > 0 \? 'Continue chat' : 'Ask anything'\}/);

@@ -10,15 +10,21 @@ const swap = read('../PlansSwap.tsx');
 const plans = read('../UnlockProPlans.tsx');
 const toaster = read('../../onboarding/PlansToaster.tsx');
 const pi = read('../../ProfileIntelligenceSettings.tsx');
-const modes = read('../../../../premium/src/ModesSettings.tsx');
+const modesPath = new URL('../../../../premium/src/ModesSettings.tsx', import.meta.url);
 
-test('every paywall hand-off goes through PlansSwap, forward in and back out', () => {
-  for (const [name, code] of [['PI', pi], ['Modes', modes]]) {
-    assert.ok(code.includes('<PlansSwap swapKey="plans" direction={1}>'), `${name}: plans arrive forward`);
-    assert.ok(code.includes('<PlansSwap swapKey="gate" direction={-1}>'), `${name}: the gate returns from the other side`);
-    assert.equal((code.match(/<PlansSwap /g) || []).length, (code.match(/<\/PlansSwap>/g) || []).length, `${name}: balanced`);
-  }
+function assertPaywallMotion(code) {
+  assert.ok(code.includes('<PlansSwap swapKey="plans" direction={1}>'), 'plans arrive forward');
+  assert.ok(code.includes('<PlansSwap swapKey="gate" direction={-1}>'), 'the gate returns from the other side');
+  assert.equal((code.match(/<PlansSwap /g) || []).length, (code.match(/<\/PlansSwap>/g) || []).length, 'balanced hand-off');
+}
+
+test('profile intelligence and the toaster hand off through PlansSwap', () => {
+  assertPaywallMotion(pi);
   assert.ok(toaster.includes('<PlansSwap swapKey={step} direction={1}>'));
+});
+
+test('premium modes hand off through PlansSwap', { skip: !fs.existsSync(modesPath) && 'Optional premium sources are absent' }, () => {
+  assertPaywallMotion(fs.readFileSync(modesPath, 'utf8'));
 });
 
 test('PlansSwap: smooth-out curve, page-slide tokens, overlap not wait, reduced motion kept', () => {

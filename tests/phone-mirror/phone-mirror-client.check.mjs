@@ -395,7 +395,12 @@ async function scenario(dev, scheme) {
     check(tag, 'pinned to bottom after new answers', g.feed.scrollHeight - g.feed.clientHeight - g.feed.scrollTop < 2, JSON.stringify(g.feed));
     check(tag, 'last card clears the dock', g.lastCard.bottom <= g.dock.top + 1 + 24, JSON.stringify({ last: g.lastCard.bottom, dockTop: g.dock.top }));
     await shot('04b-feed');
-    await page.evaluate(() => { document.getElementById('feed').scrollTop = 0; });
+    await page.evaluate(() => {
+      const feed = document.getElementById('feed');
+      // WebKit can change the position before it delivers the scroll event.
+      feed.addEventListener('scroll', (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+      feed.scrollTop = 0;
+    });
     await sleep(150);
     g = await geo(page);
     check(tag, 'user can scroll up', g.feed.scrollTop === 0);
@@ -407,6 +412,11 @@ async function scenario(dev, scheme) {
     const jumpOpen = await page.$eval('#jump', (n) => n.classList.contains('is-open'));
     const count = await page.textContent('#jumpCount');
     check(tag, 'jump pill shows with a count', jumpOpen && count === '1', `${jumpOpen} ${count}`);
+    const olderViewQuestion = String(++streamSeq);
+    svc.publishUserMessage(olderViewQuestion, 'Can you review the new rollout?', { awaitingAnswer: true });
+    await page.waitForSelector('[data-key="p:' + olderViewQuestion + '"]');
+    check(tag, 'a question asked on the desktop also preserves the reader position', (await geo(page)).feed.scrollTop === 0);
+    svc.publishDone(olderViewQuestion, '');
     await shot('05-jump');
     await page.click('#jump');
     await sleep(1400);
