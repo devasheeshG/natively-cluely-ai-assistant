@@ -1,3 +1,4 @@
+import { highlightCode } from '../../src/lib/chatCodeHighlight.mjs';
 // Answer markdown → HTML for the Phone Mirror page.
 //
 // Rendered HERE, on the desktop, with the overlay's own pieces so the phone
@@ -55,7 +56,7 @@ const IMG_DATA_URL = /^data:image\/svg\+xml;charset=utf-8,[A-Za-z0-9%._~!*'()-]+
 
 function codeBlockHtml(language: string, text: string): string {
   if (isUnifiedDiff(language, text)) {
-    return `<div class="codeblock diff-block" data-lang="diff"><div class="codeblock-head"><span>DIFF</span><button type="button" class="codeblock-copy">Copy</button></div><pre><code>${diffLinesHtml(text)}</code></pre></div>`;
+    return `<div class="codeblock diff-block" data-lang="diff"><div class="codeblock-head"><span>DIFF</span><button type="button" class="codeblock-copy">Copy</button></div><pre><code>${diffLinesHtml(text, highlightCode)}</code></pre></div>`;
   }
   return `<div class="codeblock" data-lang="${escapeHtml(language)}">`
     + `<div class="codeblock-head"><span>${language ? escapeHtml(language) : 'code'}</span>`

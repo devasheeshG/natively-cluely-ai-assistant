@@ -1,3 +1,4 @@
+import { PREMIUM_UI_AVAILABLE } from '../premium';
 import { animate, AnimatePresence, motion, motionValue, useMotionValue, useTransform } from 'framer-motion';
 import {
   ArrowRight,
@@ -1234,6 +1235,20 @@ const MessageRow = React.memo(
           t,
         )
       : null;
+    if (msg.isTranscript || msg.role === 'interviewer') {
+      const ownSpeech = msg.role === 'user';
+      return (
+        <div data-transcript-speaker={ownSpeech ? 'me' : 'interviewer'} className={`flex w-full min-w-0 ${ownSpeech ? 'justify-end' : 'justify-start'}`}>
+          <div className={`max-w-[85%] py-3 text-[14px] italic overlay-text-muted ${ownSpeech ? 'text-right' : ''}`}>
+            <div className={`mb-1 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider ${ownSpeech ? 'justify-end' : ''}`}>
+              {t(ownSpeech ? 'Me' : 'Interviewer')}
+              {msg.isStreaming && <span className="h-1 w-1 animate-pulse rounded-full bg-green-500" />}
+            </div>
+            <p className="whitespace-pre-wrap break-words">{msg.text}</p>
+          </div>
+        </div>
+      );
+    }
     // A tilde-fenced diagram has no backtick fence but is the same wide card.
     const isCodeMsg = msg.role === 'system' && (msg.isCode || msg.text.includes('```') || hasOpeningMermaidFence(msg.text));
     // A diagram answer's row spans the full width so the DRAWING can: a
@@ -1248,9 +1263,7 @@ const MessageRow = React.memo(
         ? 'max-w-[72%] px-[13.6px] py-[10.2px]'
         : isDiagramMsg
         ? 'w-full max-w-full p-0'
-        : msg.role === 'system'
-        ? 'max-w-[85%] p-0'
-        : 'max-w-[85%] px-4 py-3';
+        : 'max-w-[85%] p-0';
     return (
       <div className="w-full min-w-0" {...(isCodeMsg ? { 'data-code-msg': 'true' } : {})}>
         <div
@@ -1258,7 +1271,7 @@ const MessageRow = React.memo(
         >
           <div
             className={`
-              min-w-0 ${bubbleMaxClass} text-[15px] leading-relaxed relative group ${
+              overlay-message-body min-w-0 ${bubbleMaxClass} text-[15px] leading-relaxed relative group ${
                 /* whitespace-pre-wrap must NOT sit on the system bubble: white-space
                    inherits, and system messages render markdown whose renderers
                    (react-markdown AND marked) emit literal "\n" text nodes BETWEEN
@@ -1283,18 +1296,9 @@ const MessageRow = React.memo(
                   ? 'overlay-text-primary font-normal'
                   : ''
               }
-              ${msg.role === 'interviewer' ? 'overlay-text-muted italic pl-0 text-[14px]' : ''}
             `}
             style={undefined}
           >
-            {msg.role === 'interviewer' && (
-              <div className="flex items-center gap-1.5 mb-1 text-[10px] font-medium uppercase tracking-wider overlay-text-muted">
-                {t('Interviewer')}
-                {msg.isStreaming && (
-                  <span className="w-1 h-1 bg-green-500 rounded-full animate-pulse" />
-                )}
-              </div>
-            )}
             {msg.role === 'user' && msg.hasScreenshot && (
               /* Render the actual screenshots, not just a text label. Until
                  2026-08-18 this card printed "Screenshot attached" and nothing
@@ -11776,7 +11780,7 @@ Provide only the answer, nothing else.`;
   // banner that says something new (reconnecting → stopped, another pack
   // reason, another stand-in) shows again.
   const sttStatusBanner: { tone: 'warning' | 'error'; kind: 'stopped' | 'reconnecting' | 'backup' | 'pack' | 'behind'; title: string; message: string; key: string; settingsTab?: string; action?: string } | null =
-    packEndedReason
+    PREMIUM_UI_AVAILABLE && packEndedReason
       ? {
           // Before every transcription case: when the pack is the cause, the
           // provider advice below is wrong. Says what the pack covered, not
@@ -11849,7 +11853,7 @@ Provide only the answer, nothing else.`;
   // The audio banner that stands in for "Transcription Stopped" takes its rank,
   // so the cap never holds both back.
   const audioBannerSlotId = audioBannerId(audioWarningSeverity(systemAudioWarning), audioFailureBannerActive && sttFailed);
-  const proStandDownBanner = proStandDownCopy(proStandDown, t);
+  const proStandDownBanner = PREMIUM_UI_AVAILABLE ? proStandDownCopy(proStandDown, t) : null;
   const ownKeyRefusedBanner = ownKeyRefusedCopy(ownKeyRefused, t);
   const bannerSlots = pickOverlayBanners({
     [audioBannerSlotId]: !!systemAudioWarning,
@@ -11859,7 +11863,7 @@ Provide only the answer, nothing else.`;
     'ambient-mic': showAmbientMicNotice,
     guide: overlayGuide.wants,
     trial: !!trial.banner,
-    'auto-answer-access': autoAnswerAccessNotice,
+    'auto-answer-access': PREMIUM_UI_AVAILABLE && autoAnswerAccessNotice,
     'pro-stand-down': proStandDownBanner !== null,
     'own-key-refused': ownKeyRefusedBanner !== null,
     'mirror-notice': mirrorNotice !== null,
@@ -12423,7 +12427,7 @@ Provide only the answer, nothing else.`;
                   the user shares the transcripts of meetings where it runs
                   (autoAnswerAccess.ts). Opens Settings › General, where the
                   consent sheet explains exactly what is shared. */}
-              <ChromeFold show={autoAnswerAccessNotice && bannerSlots.has('auto-answer-access')} overlayVisible={isExpanded} requestHeightMotion={requestChromeHeightMotion} innerClassName="pt-3 pb-1" testId="fold-auto-answer-access">
+              <ChromeFold show={PREMIUM_UI_AVAILABLE && autoAnswerAccessNotice && bannerSlots.has('auto-answer-access')} overlayVisible={isExpanded} requestHeightMotion={requestChromeHeightMotion} innerClassName="pt-3 pb-1" testId="fold-auto-answer-access">
               {autoAnswerAccessNotice && (
                 <OverlayBanner
                   className="mx-4"

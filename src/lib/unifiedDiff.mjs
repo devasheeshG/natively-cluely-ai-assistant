@@ -28,10 +28,34 @@ export function parseUnifiedDiff(text) {
   });
 }
 
-export function diffLinesHtml(text) {
+// Git may quote paths with spaces. Unified headers also permit a tab-delimited timestamp.
+export function diffFileLanguage(header) {
+  const file = /^"([^"]+)"|^([^\t]+)/.exec(header)?.slice(1).find(Boolean);
+  return file?.match(/\.([a-z0-9+]+)$/i)?.[1]?.toLowerCase();
+}
+
+export function diffLinesHtml(text, highlight) {
+  let oldLanguage;
+  let newLanguage;
+  const escape = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return parseUnifiedDiff(text).map(line => {
-    const escaped = line.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return '<span class="diff-line diff-' + line.kind + '">' + escaped + '</span>';
+    if (line.kind === 'header') {
+      if (line.text.startsWith('diff --git ') || line.text.startsWith('Index: ')) {
+        oldLanguage = undefined;
+        newLanguage = undefined;
+      } else if (line.text.startsWith('--- ')) {
+        oldLanguage = diffFileLanguage(line.text.slice(4));
+        newLanguage = undefined;
+      } else if (line.text.startsWith('+++ ')) {
+        newLanguage = diffFileLanguage(line.text.slice(4));
+      }
+    }
+    const language = line.kind === 'remove' ? oldLanguage : newLanguage || oldLanguage;
+    const prefix = line.text[0];
+    const canHighlight = highlight && language && line.text.length <= 4096
+      && (line.kind === 'add' || line.kind === 'remove' || (line.kind === 'context' && prefix === ' '));
+    const html = canHighlight ? escape(prefix) + highlight(line.text.slice(1), language) : escape(line.text);
+    return '<span class="diff-line diff-' + line.kind + '">' + html + '</span>';
   }).join('\n');
 }
 

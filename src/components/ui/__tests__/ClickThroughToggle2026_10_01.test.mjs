@@ -15,11 +15,10 @@ const component = read('../ClickThroughToggle.tsx');
 const overlay = read('../../NativelyInterface.tsx');
 const css = read('../../../index.css');
 
-test('the pill opens on off→on, settles after 3 s, closes at once on off', () => {
-  assert.match(component, /const turnedOn = on && !wasOn\.current;/);
-  assert.match(component, /setPhase\('expanded'\);\s*const timer = setTimeout\(\(\) => setPhase\('settled'\), settleMs\);/);
-  assert.match(component, /settleMs = 3000/);
-  assert.match(component, /if \(!on\) \{\s*setPhase\('off'\);/);
+test('the exit shortcut stays expanded whenever click-through is active', () => {
+  assert.match(component, /data-phase=\{on \? 'expanded' : 'off'\}/);
+  assert.match(component, /aria-description=\{on \?/);
+  assert.doesNotMatch(component, /setTimeout|settled|settleMs/);
 });
 
 test('keys first, then the exit words; no bar, no dot', () => {

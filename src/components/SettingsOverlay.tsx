@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useLayoutEffect, useCallback } from 'react';
 import { LANG_NATIVE_NAMES, useLanguage, useT } from '../i18n';
-import { AutoAnswerAccessDialog, AutoAnswerModelCard, AutoAnswerStopSharingDialog } from '../premium';
+import { AutoAnswerAccessDialog, AutoAnswerModelCard, AutoAnswerStopSharingDialog, PREMIUM_UI_AVAILABLE } from '../premium';
 import { CalendarSettings } from './settings/CalendarSettings';
 import { ConnectionsSettings } from './settings/ConnectionsSettings';
 import packageJson from '../../package.json';
@@ -457,7 +457,7 @@ const ProviderSelect: React.FC<ProviderSelectProps> = ({ value, options, onChang
    direction rather than guessing. Keep in sync with the <nav> below. */
 const SETTINGS_NAV_ORDER = [
     'general',
-    'plans',
+    ...(PREMIUM_UI_AVAILABLE ? ['plans'] : []),
     'ai-providers',
     'audio',
     'overlay',
@@ -549,7 +549,8 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     const resolvedTheme = useResolvedTheme();
     const isLight = resolvedTheme === 'light';
     const { t, lang, setLang } = useLanguage();
-    const [activeTab, setActiveTab] = useState(initialTab);
+    const availableTab = (tab: string) => !PREMIUM_UI_AVAILABLE && isPlansTab(tab) ? 'ai-providers' : tab;
+    const [activeTab, setActiveTab] = useState(() => availableTab(initialTab));
     // In-window confirms only: see ConfirmDialog.tsx for why never confirm().
     const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog();
 
@@ -647,7 +648,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                this on a same-tab open would never clear and would swallow the
                user's first real tab click. */
             if (initialTab !== activeTab) suppressPanelAnimRef.current = true;
-            setActiveTab(isRetrievalTab(initialTab) ? 'general' : initialTab);
+            setActiveTab(isRetrievalTab(initialTab) ? 'general' : availableTab(initialTab));
         }
         /* `initialTabSeq` is in the deps on purpose: a repeat request for the
            tab that is ALREADY active must still re-assert, because the panel
@@ -2410,14 +2411,14 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 freeBySharing={autoAnswerAccess?.basis === 'sharing'}
                 onOpenChange={(o: boolean) => { if (!o) setStopSharingOpen(false); }}
                 onStop={stopAutoAnswerSharing}
-                onUpgrade={() => { setStopSharingOpen(false); setActiveTab('plans'); }}
+                onUpgrade={() => { setStopSharingOpen(false); setActiveTab(availableTab('plans')); }}
             />
             <AutoAnswerAccessDialog
                 open={autoAnswerDialog !== null}
                 proOptIn={autoAnswerDialog === 'pro'}
                 busy={autoAnswerDialogBusy}
                 onOpenChange={(o: boolean) => { if (!o) setAutoAnswerDialog(null); }}
-                onUpgrade={() => { setAutoAnswerDialog(null); setActiveTab('plans'); }}
+                onUpgrade={() => { setAutoAnswerDialog(null); setActiveTab(availableTab('plans')); }}
                 intro={autoAnswerDialog === 'intro'}
                 sharingOn={autoAnswerAccess?.uploads === true}
                 onTurnOn={async () => {
@@ -2516,15 +2517,17 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                         {activeTab === 'general' && navActivePill}
                                         <Monitor size={16} /> {t('General')}
                                     </button>
+                                    {PREMIUM_UI_AVAILABLE && (
                                     <button
                                         data-guide="nav-plans"
-                                        onClick={() => { plansFromSidebarRef.current = true; setActiveTab('plans'); }}
+                                        onClick={() => { plansFromSidebarRef.current = true; setActiveTab(availableTab('plans')); }}
                                         className={navItemClass(activeTab === 'plans' || activeTab === 'natively-api' || activeTab === 'natively-pro')}
                                     >
                                         {(activeTab === 'plans' || activeTab === 'natively-api' || activeTab === 'natively-pro') && navActivePill}
                                         <HiCreditCard size={16} />
                                         <span>{t('Plans & Billing')}</span>
                                     </button>
+                                    )}
                                     <button
                                         data-guide="nav-ai-providers"
                                         onClick={() => setActiveTab('ai-providers')}
@@ -3479,7 +3482,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                     aiLangDropdownRef={aiLangDropdownRef}
                                 />
                             )}
-                            {(activeTab === 'plans' || activeTab === 'natively-api' || activeTab === 'natively-pro') && (
+                            {PREMIUM_UI_AVAILABLE && isPlansTab(activeTab) && (
                                 <PlansSettings initialIsPremium={initialIsPremium} initialHasNativelyKey={hasNativelyKey} />
                             )}
                             {activeTab === 'keybinds' && (

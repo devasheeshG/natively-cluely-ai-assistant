@@ -1,3 +1,4 @@
+import { highlightCode } from './chatCodeHighlight.mjs';
 import { isUnifiedDiff, diffLinesHtml } from './unifiedDiff.mjs';
 // src/lib/streamingMarkdown.ts
 //
@@ -305,7 +306,7 @@ const streamingMarked = new Marked({
   extensions: STREAMING_MATH_EXTENSIONS,
   renderer: {
     code({ lang, text }: Tokens.Code) {
-      return isUnifiedDiff(lang, text) ? `<pre class="streaming-diff"><code>${diffLinesHtml(text)}</code></pre>` : false;
+      return isUnifiedDiff(lang, text) ? `<pre class="streaming-diff"><code>${diffLinesHtml(text, highlightCode)}</code></pre>` : false;
     },
     image({ href, text }: Tokens.Image): string {
       if (isInlineMarkdownImageSrc(href)) return `<img src="${htmlEscape(href)}" alt="${htmlEscape(text ?? '')}">`;

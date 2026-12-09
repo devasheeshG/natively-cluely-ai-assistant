@@ -1,3 +1,4 @@
+import { PREMIUM_UI_AVAILABLE } from '../../premium';
 // Settings › Connectors: Gmail, where meeting notes can be sent (Slack, Notion,
 // Zapier, webhooks and five CRMs), personal API keys for the local API, and the
 // local MCP server that lets AI apps on this computer read meetings. Each
@@ -632,7 +633,7 @@ export const ConnectionsSettings: React.FC = () => {
                 <ConnectorPageContext.Provider value={pageInfo}>
                     <div className="animated fadeIn" key={page}>
                         <BackLink onBack={back} />
-                        {locked && <ConnectorsProCard className="mb-4" />}
+                        {locked && PREMIUM_UI_AVAILABLE && <ConnectorsProCard className="mb-4" />}
                         {body}
                         {pageInfo.steps && <HowItWorks lines={pageInfo.steps} />}
                         {page !== 'gmail' && page !== 'zapier' && page !== 'webhooks' && (
@@ -656,7 +657,7 @@ export const ConnectionsSettings: React.FC = () => {
                         subtitle={t('Connect Natively to the tools you use. Meeting notes stay on this computer until you send them, or until a rule you made sends them.')}
                     />
                     {storageNotice}
-                    {locked && <ConnectorsProCard />}
+                    {locked && PREMIUM_UI_AVAILABLE && <ConnectorsProCard />}
                 </section>
 
                 {CONNECTOR_GROUPS.map((g) => (

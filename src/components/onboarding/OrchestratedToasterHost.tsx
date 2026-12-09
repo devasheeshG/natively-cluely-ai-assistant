@@ -1,3 +1,4 @@
+import { PREMIUM_UI_AVAILABLE } from '../../premium';
 /**
  * OrchestratedToasterHost — single-slot renderer for the onboarding orchestrator.
  *
@@ -235,6 +236,7 @@ export const OrchestratedToasterHost: React.FC<HostProps> = ({ onOpenSettings, o
       );
 
     case 'plans':
+      if (!PREMIUM_UI_AVAILABLE) return null;
       return <PlansToaster isOpen={true} onDismiss={closePlans} onOpenPlans={() => openSettings('plans')} />;
 
     case 'demo_video':
@@ -331,6 +333,7 @@ export const OrchestratedToasterHost: React.FC<HostProps> = ({ onOpenSettings, o
       );
 
     case 'purchase_reason':
+      if (!PREMIUM_UI_AVAILABLE) return null;
       return <PurchaseReasonToaster isOpen={true} onClose={closePurchaseReason} />;
 
     case 'found_us':

@@ -2915,7 +2915,7 @@ body {
 
 /* A diagram answer's row is full width (MessageRow); everything in it except
    the drawing keeps the 85% measure every other answer has. */
-.diagram-answer-parts > :not(.diagram-card) {
+.diagram-answer-parts > :not(.diagram-card, [data-renderer="unified-diff"]) {
   max-width: 85%;
 }
 
@@ -13415,8 +13415,23 @@ html[data-tooltips='off'] .t-tt {
 }
 
 
+/* Use the full message column once a patch appears, including streamed HTML. */
+.overlay-message-body:has([data-renderer="unified-diff"], .streaming-diff) {
+  width: 100%;
+  max-width: 100%;
+}
 .streaming-diff { background: #10151a; color: #e6edf3; overflow-x: auto; }
-.streaming-diff .diff-line { display: inline-block; min-width: 100%; }
+.streaming-diff .diff-line { display: inline-block; min-width: 100%; padding-inline: 12px; }
 .streaming-diff .diff-add { color: #b9f6c9; background: #153624; }
 .streaming-diff .diff-remove { color: #ffc3c3; background: #432324; }
 .streaming-diff .diff-hunk { color: #b9dfff; background: #172c43; }
+
+.streaming-diff .hl-c { color: #a7bacd; font-style: italic; }
+.streaming-diff .hl-s { color: #a3e9b6; }
+.streaming-diff .hl-k { color: #c8a8ff; }
+.streaming-diff .hl-n { color: #ffd58a; }
+.streaming-diff .hl-f { color: #7ec8ff; }
+.streaming-diff .hl-t { color: #ff9bb6; }
+.streaming-diff .hl-a { color: #8fd8ff; }
+.streaming-diff .hl-v { color: #ffb482; font-style: italic; }
+.streaming-diff .hl-o { color: #c0d0e0; }

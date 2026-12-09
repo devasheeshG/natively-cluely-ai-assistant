@@ -12511,7 +12511,12 @@ export function initializeIpcHandlers(appState: AppState): void {
       autoTrialInFlight = false;
     }
   };
-  appState.autoStartTrialForMeeting = () => { void autoStartTrialForMeeting(); };
+  try {
+    // The free build has no trial or activation UI. Meetings use the
+    // provider the user configured without starting a managed trial.
+    const { LicenseManager } = require('../premium/electron/services/LicenseManager');
+    if (LicenseManager) appState.autoStartTrialForMeeting = () => { void autoStartTrialForMeeting(); };
+  } catch { /* optional premium module */ }
   appState.autoTrialSettled = () => !autoTrialInFlight;
 
   // Record the user's post-trial choice in analytics and clean up local state.

@@ -40,7 +40,7 @@ test('the host sends one purchase_reason per close, none for a forced card, then
   assert.match(fn, /if \(!forced\) \{[\s\S]*funnelTrack[\s\S]*\}\n\s*const outcome = PURCHASE_REASON_CARD_OUTCOME\[choice\.outcome\];/);
   assert.match(fn, /orch\.getUserState\(\)\.lastCheckout/);
   assert.match(fn, /closeWith\('purchase_reason'\)\(outcome === 'later' \? undefined : outcome\);/);
-  assert.match(host, /case 'purchase_reason':\n\s*return <PurchaseReasonToaster isOpen=\{true\} onClose=\{closePurchaseReason\} \/>;/);
+  assert.match(host, /case 'purchase_reason':\n\s*if \(!PREMIUM_UI_AVAILABLE\) return null;\s*return <PurchaseReasonToaster isOpen=\{true\} onClose=\{closePurchaseReason\} \/>;/);
 });
 
 test('launcher only: the overlay window returns before the card host is mounted', () => {

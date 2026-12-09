@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { MousePointer2 } from 'lucide-react';
 
 /**
@@ -6,11 +6,8 @@ import { MousePointer2 } from 'lucide-react';
  *
  * Once click-through is on nothing on the overlay can be clicked — including
  * this button — so the hotkey is the only way back out, and the button's job
- * is to teach it at the moment it is needed. On the off→on transition the bare
- * icon opens into a pill carrying the exit shortcut (`Ctrl Shift B to exit`),
- * holds for `settleMs`, then closes back to the bare icon in the accent
- * colour, which stays as the only trace of the mode. Turning off collapses it
- * at once. No bar, no dot (owner's call; see the pill mocks of 2026-10-01).
+ * is to show the exit shortcut whenever the mode is active. Turning it off
+ * collapses the pill back to the toolbar icon.
  *
  * The pill opens to exactly the width its label needs, measured from the
  * label itself: a fixed width clipped "to exit" on Windows, where the key caps
@@ -29,11 +26,7 @@ export interface ClickThroughToggleProps {
   /** The words after the keys, e.g. t('to exit'). */
   exitLabel: string;
   ariaLabel: string;
-  /** How long the pill stays open after turning on. */
-  settleMs?: number;
 }
-
-type Phase = 'off' | 'expanded' | 'settled';
 
 /** 8 left pad + 14 icon + 7 gap + label + 9 right pad. */
 export const CLICK_THROUGH_PILL_CHROME_PX = 38;
@@ -44,28 +37,9 @@ const ClickThroughToggle: React.FC<ClickThroughToggleProps> = ({
   keys,
   exitLabel,
   ariaLabel,
-  settleMs = 3000,
 }) => {
-  const [phase, setPhase] = useState<Phase>(on ? 'settled' : 'off');
   const [labelWidth, setLabelWidth] = useState(0);
   const labelRef = useRef<HTMLSpanElement>(null);
-  const wasOn = useRef(on);
-
-  // off→on opens the pill; on→off closes it. Either source — the button or
-  // the global hotkey — goes through `on`, so both get the same reveal.
-  useEffect(() => {
-    const turnedOn = on && !wasOn.current;
-    wasOn.current = on;
-    if (!on) {
-      setPhase('off');
-      return;
-    }
-    if (!turnedOn) return;
-    setPhase('expanded');
-    const timer = setTimeout(() => setPhase('settled'), settleMs);
-    return () => clearTimeout(timer);
-  }, [on, settleMs]);
-
   // The label is always laid out (just transparent), so it can be measured
   // whenever its contents change — the caps change with the platform and the
   // user's own binding.
@@ -87,7 +61,8 @@ const ClickThroughToggle: React.FC<ClickThroughToggleProps> = ({
       aria-pressed={on}
       aria-label={ariaLabel}
       data-state={on ? 'on' : undefined}
-      data-phase={phase}
+      data-phase={on ? 'expanded' : 'off'}
+      aria-description={on ? `${keys.join(' ')} ${exitLabel}` : undefined}
       className="ov-ct w-7 h-7 rounded-[9px] flex items-center interaction-base interaction-press overlay-bare-icon"
       style={{ ['--ov-ct-w' as string]: `${labelWidth + CLICK_THROUGH_PILL_CHROME_PX}px` }}
     >

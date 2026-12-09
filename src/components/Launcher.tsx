@@ -676,6 +676,7 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
                 {/* Right: Actions */}
                 {/* ml-auto: sole in-flow child now that the nav arrows are gone (the pill is absolute). */}
                 <div className={`ml-auto flex items-center gap-1 no-drag shrink-0 ${isMac ? 'mr-1' : ''}`}>
+                    {onOpenProfile && (
                     <div className="relative group/profile-btn select-none">
                         <button
                             data-testid="open-profile-intelligence"
@@ -768,6 +769,8 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
                             )}
                         </AnimatePresence>
                     </div>
+                    )}
+                    {onOpenModes && (
                     <div className="relative group/modes-btn select-none">
                         <button
                             data-testid="open-modes-manager"
@@ -871,6 +874,7 @@ const Launcher: React.FC<LauncherProps> = ({ request, onStartMeeting, onOpenSett
                             )}
                         </AnimatePresence>
                     </div>
+                    )}
                     <button
                         onClick={() => {
                             onOpenSettings();

@@ -23,7 +23,7 @@ const app = readFileSync(join(here, '..', '..', 'App.tsx'), 'utf8');
 const expiry = readFileSync(join(here, '..', 'trial', 'useTrialExpiry.ts'), 'utf8');
 
 test('only the launcher keeps the trial clock', () => {
-  assert.ok(app.includes('const ownsTrialClock = isLauncherWindow || isDefault;'));
+  assert.ok(app.includes('const ownsTrialClock = PREMIUM_UI_AVAILABLE && (isLauncherWindow || isDefault);'));
   assert.ok(app.includes('if (ownsTrialClock) window.electronAPI?.getLocalTrial?.().then((local: any) => {'), 'the mount read and its poll');
   const started = app.slice(app.indexOf('const removeTrialStartedListener'), app.indexOf('// ── Onboarding orchestrator — push user-state patches'));
   assert.ok(started.includes('if (ownsTrialClock && !trialPollId) {'), 'a trial started mid-session polls in the launcher only');

@@ -1,3 +1,4 @@
+import { PREMIUM_UI_AVAILABLE } from '../../premium';
 // First-run guide, Settings: step 7 (Settings › Overlay: pick the notepad for
 // meeting 2) and the last step (Plans & Billing, or the user's own keys).
 // Plans reads the real trial status so it never says more than is
@@ -15,7 +16,7 @@ export const SettingsGuide: React.FC = () => {
   const tr = useT();
   const { state, justDone, dispatch } = useGuide();
   const onSurface = guideOn(state, 'surface');
-  const onPlans = guideOn(state, 'plans');
+  const onPlans = PREMIUM_UI_AVAILABLE && guideOn(state, 'plans');
   const onKeys = guideOn(state, 'keys');
   const finishedBought = state?.status === 'finished' && state.outcome === 'bought';
 

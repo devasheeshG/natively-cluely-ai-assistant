@@ -177,7 +177,7 @@ test('Companion renders a copyable diff with literal prefixes and escaped code',
   const patch = '--- a/main.js\n+++ b/main.js\n@@ -1 +1 @@\n-  old();\n+  html("<button>");';
   const { html } = renderPhoneAnswer(fence + 'patch\n' + patch + '\n' + fence);
   assert.match(html, /class="codeblock diff-block"/);
-  assert.match(html, /<span class="diff-line diff-remove">-  old\(\);<\/span>\n/);
-  assert.match(html, /diff-add">\+  html\("&lt;button&gt;"\);/);
+  assert.match(html, /<span class="diff-line diff-remove">-  <span class="hl-f">old<\/span>\(\);<\/span>\n/);
+  assert.match(html, /diff-add">\+  <span class="hl-f">html<\/span>\(<span class="hl-s">"&lt;button&gt;"<\/span>\);/);
   assert.match(html, /<button type="button" class="codeblock-copy">Copy/);
 });

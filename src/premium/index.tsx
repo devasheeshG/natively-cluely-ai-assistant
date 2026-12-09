@@ -55,6 +55,9 @@ const _modesSettings = import.meta.glob<any>(
   '../../premium/src/ModesSettings.tsx',
   { eager: true }
 );
+/** The source-available build has no checkout, activation or Pro manager UI. */
+export const PREMIUM_UI_AVAILABLE = Object.keys(_modesSettings).length > 0;
+
 const _autoAnswerModelCard = import.meta.glob<any>(
   '../../premium/src/AutoAnswerModelCard.tsx',
   { eager: true }

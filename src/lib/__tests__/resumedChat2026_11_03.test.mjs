@@ -50,7 +50,7 @@ test('resumed speech stays in order and separate from typed prompts', () => {
     ['interviewer', 'Earlier system audio', true],
     ['user', 'Follow up', false],
     ['system', 'Answer', false],
-    ['user', '[Me] Later microphone audio', true],
+    ['user', 'Later microphone audio', true],
   ]);
 });
 

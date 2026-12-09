@@ -1,3 +1,4 @@
+import { PREMIUM_UI_AVAILABLE } from '../../premium';
 import React, { useEffect, useState } from 'react';
 import {
     AppWindow, ArrowRight, AudioLines, Brain, CalendarCheck, Code, Crop, Eye, FileText, FlaskConical, Ghost, Globe, Info,
@@ -551,10 +552,10 @@ const HelpPane: React.FC<{
                         Reference files give a mode documents to answer from, and Deactivate returns to Natively's default. With a mode
                         active, suggestions such as Suggest response appear at the top of the overlay.
                     </p>
-                    <p>
+                    {PREMIUM_UI_AVAILABLE && <p>
                         Modes and Profile Intelligence are part of Natively Pro, in <HelpPath parts={['Plans & Billing']} />; a free trial
                         opens both.
-                    </p>
+                    </p>}
                 </>
             ),
         },
@@ -1087,7 +1088,8 @@ const HelpPane: React.FC<{
         },
     ];
 
-    const visible = guides.filter((g) => matchesHelpQuery(query, `${g.title} ${g.description} ${g.keywords}`));
+    const availableGuides = PREMIUM_UI_AVAILABLE ? guides : guides.filter(g => g.id !== 'modes' && g.id !== 'profile');
+    const visible = availableGuides.filter((g) => matchesHelpQuery(query, `${g.title} ${g.description} ${g.keywords}`));
     const visibleIds = new Set(visible.map((g) => g.id));
 
     return (
@@ -1144,6 +1146,7 @@ const HelpPane: React.FC<{
                     />
                 )}
                 <div className={ROW_GROUP}>
+                    {PREMIUM_UI_AVAILABLE && (
                     <SettingsRow
                         icon={<NativelyGlyph size={20} />}
                         title={t('Natively API')}
@@ -1156,6 +1159,7 @@ const HelpPane: React.FC<{
                         descriptionKey={status.natively.state}
                         control={onNavigate && <GoButton label={t('Plans & Billing')} onClick={go('plans')} />}
                     />
+                    )}
                     <SettingsRow
                         icon={<ShieldCheck size={20} />}
                         title={t('Allow permissions')}
@@ -1187,6 +1191,7 @@ const HelpPane: React.FC<{
                         description={t('The overlay, or a notepad on the right of the screen.')}
                         control={onNavigate && <GoButton label={t('Overlay')} onClick={go('overlay')} />}
                     />
+                    {onOpenModes && (
                     <SettingsRow
                         icon={<LayoutGrid size={20} />}
                         title={t('Pick a mode')}
@@ -1199,6 +1204,8 @@ const HelpPane: React.FC<{
                         descriptionKey={status.mode.detail}
                         control={onOpenModes && <GoButton label={t('Modes')} onClick={onOpenModes} />}
                     />
+                    )}
+                    {onOpenProfile && (
                     <SettingsRow
                         icon={<ProfileIntelligenceIcon size={20} />}
                         title={t('Add your résumé')}
@@ -1211,6 +1218,7 @@ const HelpPane: React.FC<{
                         descriptionKey={status.profile.detail}
                         control={onOpenProfile && <GoButton label={t('Profile')} onClick={onOpenProfile} />}
                     />
+                    )}
                 </div>
                 </SettingsMotionReady.Provider>
                 {/* How Natively works: the answer path as a figure on every
@@ -1303,7 +1311,7 @@ const HelpPane: React.FC<{
                     </p>
                 )}
                 {GUIDE_GROUPS.map((group) => {
-                    const inGroup = guides.filter((g) => g.group === group.id);
+                    const inGroup = availableGuides.filter((g) => g.group === group.id);
                     const shown = inGroup.filter((g) => visibleIds.has(g.id)).length;
                     return (
                         <div key={group.id} hidden={shown === 0}>

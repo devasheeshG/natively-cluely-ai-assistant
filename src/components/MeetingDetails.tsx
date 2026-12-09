@@ -1,3 +1,4 @@
+import { PREMIUM_UI_AVAILABLE } from '../premium';
 import MeetingPreparationEditor from './meeting/MeetingPreparationEditor';
 import React, { useState, useRef, useEffect, useLayoutEffect, useId, useMemo } from 'react';
 import { useT } from '../i18n';
@@ -3467,7 +3468,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                                 </NotesActions>
                                             );
                                         })()}
-                                        {gatedTemplateName && (
+                                        {PREMIUM_UI_AVAILABLE && gatedTemplateName && (
                                             <p className="w-full flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-text-secondary">
                                                 <span>{`${gatedTemplateName} ${t('notes need Natively Pro')}`}</span>
                                                 <button

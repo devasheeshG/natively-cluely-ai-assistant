@@ -135,6 +135,7 @@ export interface UserState {
    * rendering nothing, so ads only schedule when this is true.
    */
   adsAvailable: boolean;
+  commercialUiAvailable?: boolean;
   /** A free trial was ever claimed on this device (one per device). */
   trialClaimed: boolean;
   /** The main-process card ledger (cards:get); null until it has loaded. */

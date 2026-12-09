@@ -1,3 +1,4 @@
+import { PREMIUM_UI_AVAILABLE } from '../../premium';
 // The meeting page's Share menu: Copy (the tab you are on, as text), File (a
 // PDF), Link, then Slack, Notion or a CRM. Copy was its own button beside Share
 // until the owner folded it in (2026-10-17); the HTML "Share as file" went the
@@ -290,8 +291,10 @@ export const ShareMenu: React.FC<{
                     : 'bg-[#1C1C1F] border-white/[0.08] shadow-[0_10px_32px_-6px_rgba(0,0,0,0.55),0_1px_2px_rgba(0,0,0,0.3)]'}`}
             >
                 {keep.map(itemButton)}
-                <div role="separator" className={`mx-2 my-1 h-px ${isLight ? 'bg-black/[0.06]' : 'bg-white/[0.08]'}`} />
-                {send.map(itemButton)}
+                {(PREMIUM_UI_AVAILABLE || conn?.pro === true) && <>
+                    <div role="separator" className={`mx-2 my-1 h-px ${isLight ? 'bg-black/[0.06]' : 'bg-white/[0.08]'}`} />
+                    {send.map(itemButton)}
+                </>}
             </div>
 
             <OutputDialog

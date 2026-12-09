@@ -136,7 +136,7 @@ export const STAGES: StageConfig[] = [
     card: 'plans',
     triggers: home(6_000),
     requiresStages: ['permissions'],
-    customPredicate: ({ userState: s }) => promoAudience(s) && !s.isPremium && !s.hasNativelyKey,
+    customPredicate: ({ userState: s }) => s.commercialUiAvailable !== false && promoAudience(s) && !s.isPremium && !s.hasNativelyKey,
   },
 
   // The full setup & demo film, for everyone, right after Plans: watching
@@ -215,6 +215,7 @@ export const STAGES: StageConfig[] = [
     triggers: home(4_000),
     requiresStages: ['browser_extension'],
     skipWhen: (s) =>
+      s.commercialUiAvailable === false ||
       s.hasProfile ||
       s.isPremium ||
       s.seenProfileOnboarding,
@@ -227,6 +228,7 @@ export const STAGES: StageConfig[] = [
     triggers: home(4_000),
     requiresStages: ['profile_intelligence'],
     skipWhen: (s) =>
+      s.commercialUiAvailable === false ||
       s.seenModesOnboarding ||
       s.activeModeSet,
   },
@@ -297,7 +299,7 @@ export const STAGES: StageConfig[] = [
     order: 16,
     card: 'purchase_reason',
     triggers: home(10_000),
-    customPredicate: (ctx) => purchaseReasonEligible({ ...ctx.userState, meetingActive: ctx.meetingActive }, Date.now()),
+    customPredicate: (ctx) => ctx.userState.commercialUiAvailable !== false && purchaseReasonEligible({ ...ctx.userState, meetingActive: ctx.meetingActive }, Date.now()),
   },
 ];
 

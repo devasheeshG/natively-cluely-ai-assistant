@@ -1,3 +1,4 @@
+import { PREMIUM_UI_AVAILABLE } from '../../premium';
 // First-run guide, launcher window: the two Starts (step 1, the overlay
 // meeting; step 8, the notepad meeting), the two finished meetings (steps 6
 // and 13), the meeting and trial events the guide moves on, and the hand-off
@@ -58,7 +59,7 @@ export const LauncherGuide: React.FC<Props> = ({ onOpenSettings, onOpenMeeting, 
   // Step 1's line says what covers the meeting: a running trial, else a paid key.
   const [coverage, setCoverage] = useState<'trial' | 'plan'>('trial');
   useEffect(() => {
-    if (step !== 'start') return;
+    if (!PREMIUM_UI_AVAILABLE || step !== 'start') return;
     let alive = true;
     const api = window.electronAPI;
     Promise.all([api?.getLocalTrial?.().catch(() => null), api?.getStoredCredentials?.().catch(() => null)])
@@ -94,12 +95,16 @@ export const LauncherGuide: React.FC<Props> = ({ onOpenSettings, onOpenMeeting, 
   const openedSettings = useRef<string | null>(null);
   useEffect(() => {
     const tab = step ? SETTINGS_TAB[step] : undefined;
+    if (step === 'plans' && !PREMIUM_UI_AVAILABLE && !justDone) {
+      dispatch({ type: 'own_keys' });
+      return;
+    }
     if (!tab || justDone) return;
     const key = `${step}:${state?.updatedAt ?? 0}`;
     if (openedSettings.current === key) return;
     openedSettings.current = key;
     onOpenSettings(tab);
-  }, [step, justDone, state?.updatedAt, onOpenSettings]);
+  }, [step, justDone, state?.updatedAt, onOpenSettings, dispatch]);
 
   // Step 8: Settings closed, back on Home where Start Natively is, once.
   const homeFor = useRef<number | null>(null);
@@ -145,7 +150,9 @@ export const LauncherGuide: React.FC<Props> = ({ onOpenSettings, onOpenMeeting, 
         width={330}
         stepId="start"
         title={tr('Start your first meeting.')}
-        body={coverage === 'plan'
+        body={!PREMIUM_UI_AVAILABLE
+          ? tr('Start a meeting to see the overlay. Set up your own AI and speech providers in Settings.')
+          : coverage === 'plan'
           ? tr('Your plan covers it. Start now: the Natively demo plays in your browser so you can watch it work.')
           : tr('Your free trial covers it. Start now: the Natively demo plays in your browser so you can watch it work.')}
         waiting={tr('Waiting for you')}

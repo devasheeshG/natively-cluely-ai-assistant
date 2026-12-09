@@ -44,7 +44,8 @@ import { cardInputsFromSources } from './lib/cards/cardInputs.mjs'
 import { forcedCardFromQuery } from './lib/onboarding/devOverrides.ts'
 import { isMac } from "./utils/platformUtils"
 import { trackAppOpen } from "./lib/toasterGating"
-import { PREMIUM_ADS_AVAILABLE } from './premium'
+import { isPlansTab } from './lib/funnel/plansViewed.mjs';
+import { PREMIUM_ADS_AVAILABLE, PREMIUM_UI_AVAILABLE } from './premium'
 import { analytics } from "./lib/analytics/analytics.service"
 import { ErrorBoundary } from "./components/ErrorBoundary"
 import ModesSettings from "./components/settings/ModesSettings"
@@ -340,11 +341,12 @@ const App: React.FC = () => {
     // Settings replaces the manager rather than closing back to its launcher trigger.
     managerOpenerRef.current = null;
     setActiveManagerPanel(null);
-    setSettingsNav(prev => ({ tab, seq: prev.seq + 1 }));
+    setSettingsNav(prev => ({ tab: !PREMIUM_UI_AVAILABLE && isPlansTab(tab) ? 'ai-providers' : tab, seq: prev.seq + 1 }));
     setIsSettingsOpen(true);
   }, []);
 
   const openProfileExclusive = useCallback(() => {
+    if (!PREMIUM_UI_AVAILABLE) return;
     if (!activeManagerPanel) rememberManagerOpener();
     if (activeManagerPanel === 'modes') setManagerPanelDirection('forward');
     setIsSettingsOpen(false);
@@ -386,6 +388,7 @@ const App: React.FC = () => {
   }, []);
 
   const openModesExclusive = useCallback(() => {
+    if (!PREMIUM_UI_AVAILABLE) return;
     if (!activeManagerPanel) rememberManagerOpener();
     if (activeManagerPanel === 'profile') setManagerPanelDirection('backward');
     setIsSettingsOpen(false);
@@ -484,7 +487,7 @@ const App: React.FC = () => {
   } | null>(null);
   // Dev-only: `?forceTrialEnded=1` opens the end-of-trial card for a design check.
   const [showTrialExpiredModal, setShowTrialExpiredModal] = useState(() =>
-    import.meta.env.DEV && new URLSearchParams(window.location.search).has('forceTrialEnded')
+    PREMIUM_UI_AVAILABLE && import.meta.env.DEV && new URLSearchParams(window.location.search).has('forceTrialEnded')
   );
   // The last live trial the launcher saw, kept past its end for the ended
   // card's usage sentence, and what ended it.
@@ -591,6 +594,7 @@ const App: React.FC = () => {
       setOrchestratorUserState({
         ...cardInputsFromSources({ creds, licence, profile, trialLocal, extension, usage, lastCheckout, funnelEnabled }),
         adsAvailable: PREMIUM_ADS_AVAILABLE,
+        commercialUiAvailable: PREMIUM_UI_AVAILABLE,
       });
     };
     refreshCardInputsRef.current = () => { void refresh(); };
@@ -842,7 +846,7 @@ const App: React.FC = () => {
     // ── Trial: check stored token and start polling if active ──
     // Only the launcher keeps the trial clock (toaster policy §7.5): App also
     // mounts in the overlay, and every poll there could settle the expiry too.
-    const ownsTrialClock = isLauncherWindow || isDefault;
+    const ownsTrialClock = PREMIUM_UI_AVAILABLE && (isLauncherWindow || isDefault);
     let trialPollId: ReturnType<typeof setInterval> | null = null;
     let trialEndedTimer: ReturnType<typeof setTimeout> | null = null;
     const checkTrial = async () => {
@@ -1479,8 +1483,8 @@ const App: React.FC = () => {
                     request={launcherRequest}
                     onStartMeeting={preparation => handleStartMeeting(undefined, preparation)}
                     onOpenSettings={(tab = 'general') => openSettingsExclusive(tab)}
-                    onOpenProfile={() => openProfileExclusive()}
-                    onOpenModes={() => openModesExclusive()}
+                    onOpenProfile={PREMIUM_UI_AVAILABLE ? openProfileExclusive : undefined}
+                    onOpenModes={PREMIUM_UI_AVAILABLE ? openModesExclusive : undefined}
                     onPageChange={setIsLauncherMainView}
                     ollamaPullStatus={ollamaPullStatus}
                     ollamaPullPercent={ollamaPullPercent}
@@ -1497,8 +1501,8 @@ const App: React.FC = () => {
                   initialIsPremium={hasLoadedLicense ? isPremiumActive : null}
                   initialHasNativelyKey={hasNativelyApi}
                   closeInstantly={isManagerOpen}
-                  onOpenModes={openModesExclusive}
-                  onOpenProfile={openProfileExclusive}
+                  onOpenModes={PREMIUM_UI_AVAILABLE ? openModesExclusive : undefined}
+                  onOpenProfile={PREMIUM_UI_AVAILABLE ? openProfileExclusive : undefined}
                   onOpenSearch={openLauncherSearch}
                   onOpenMeeting={openLauncherMeeting}
                 />
@@ -1509,7 +1513,7 @@ const App: React.FC = () => {
                     its crossfade. Handing over to Settings skips the close: only
                     the incoming card pours. */}
                 <GenieModal
-                  open={activeManagerPanel !== null}
+                  open={PREMIUM_UI_AVAILABLE && activeManagerPanel !== null}
                   label="ManagerPanel"
                   // One picture set per panel. On close the panel is already
                   // null, so the last one shown names it.
@@ -1535,7 +1539,7 @@ const App: React.FC = () => {
                   shadow={isLight ? MANAGER_SHADOW_LIGHT : MANAGER_SHADOW_DARK}
                   radius={16}
                 >
-                  {activeManagerPanel && (
+                  {PREMIUM_UI_AVAILABLE && activeManagerPanel && (
                     <AnimatePresence mode="wait" initial={false}>
                     <motion.div
                       key={activeManagerPanel}
@@ -1585,17 +1589,17 @@ const App: React.FC = () => {
 
       <div data-opacity-preview-surface="">
         {!isolateGlobalSurfaces && <UpdateBanner canOpen={updateCardMayOpen} claimSlot={claimUpdateSlot} releaseSlot={releaseUpdateSlot} />}
-        {!isolateGlobalSurfaces && <NativelyQuotaBanner />}
+        {PREMIUM_UI_AVAILABLE && !isolateGlobalSurfaces && <NativelyQuotaBanner />}
         {/* A call was detected: Start / Not now, and the countdown when Start automatically is on. */}
         {!isolateGlobalSurfaces && (isLauncherWindow || isDefault) && <MeetingOfferToast />}
         {/* The running trial's clock and its two allowances, on Home only. */}
-        {!isolateGlobalSurfaces && (isLauncherWindow || isDefault) && <TrialMeterToaster trial={activeTrial} ready={isAppReady && !showTrialExpiredModal} onSeePlans={() => openSettingsExclusive('plans')} />}
+        {PREMIUM_UI_AVAILABLE && !isolateGlobalSurfaces && (isLauncherWindow || isDefault) && <TrialMeterToaster trial={activeTrial} ready={isAppReady && !showTrialExpiredModal} onSeePlans={() => openSettingsExclusive('plans')} />}
 
         {/* Orchestrated onboarding toasters (single-slot, controlled by OnboardingOrchestrator) */}
         {/* Not under the first-launch welcome: its cards follow Get started. */}
         {!isolateOnboarding && showWelcome === false && (
           <OrchestratorProvider>
-            <OrchestratedToasterHost onOpenSettings={openSettingsExclusive} onOpenProfile={openProfileExclusive} />
+            <OrchestratedToasterHost onOpenSettings={openSettingsExclusive} onOpenProfile={PREMIUM_UI_AVAILABLE ? openProfileExclusive : undefined} />
           </OrchestratorProvider>
         )}
         {/* The first-run guide's launcher steps (1 and 5), after the Plans card. */}
@@ -1605,7 +1609,7 @@ const App: React.FC = () => {
 
 
         {/* Post-trial upgrade modal — shown when trial expires */}
-        {!isolateModals && (isLauncherWindow || isDefault) && showTrialExpiredModal && !guideHoldsScreen && (
+        {PREMIUM_UI_AVAILABLE && !isolateModals && (isLauncherWindow || isDefault) && showTrialExpiredModal && !guideHoldsScreen && (
           <FreeTrialModal
             // activeTrial is already cleared when the card opens: the last
             // figures seen, never zeros (src/lib/trial/endedTrialUsage.mjs).

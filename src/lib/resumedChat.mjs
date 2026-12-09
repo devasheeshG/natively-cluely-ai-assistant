@@ -48,7 +48,7 @@ export function resumedChatMessages(entries, transcript = []) {
     out.push({
       id: `resumed-transcript-${index}`,
       role: isMe ? 'user' : 'interviewer',
-      text: isMe ? `[Me] ${segment.text.trim()}` : segment.text.trim(),
+      text: segment.text.trim(),
       timestamp: Number(segment.timestamp) || 0,
       isTranscript: true,
     });

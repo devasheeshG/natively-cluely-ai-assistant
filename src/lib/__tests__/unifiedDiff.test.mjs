@@ -1,3 +1,4 @@
+import { highlightCode, codeHighlighterScript } from '../chatCodeHighlight.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isUnifiedDiff, pastedDiff, parseUnifiedDiff, diffLinesHtml } from '../unifiedDiff.mjs';
@@ -34,4 +35,21 @@ test('overlay paste preview recognizes fenced and raw patches and preserves inde
   assert.equal(pastedDiff('```diff\n' + patch + '\n```'), patch);
   assert.equal(pastedDiff('Please change this'), null);
   assert.deepEqual(parseUnifiedDiff(patch).slice(-2).map(line => line.kind), ['remove', 'add']);
+});
+
+test('one patch can highlight different file types while keeping both kinds of change visible', () => {
+  const multi = [
+    '--- a/example.py', '+++ b/example.py', '@@ -1 +1 @@', '-return 0', '+return 42',
+    'diff --git a/site.js b/site.js', '--- a/site.js', '+++ b/site.js', '@@ -1 +1 @@',
+    '-const example = 0', '+const example = "<script>"',
+  ].join('\n');
+  const html = diffLinesHtml(multi, highlightCode);
+  assert.match(html, /diff-remove">-<span class="hl-k">return<\/span>/);
+  assert.match(html, /diff-add">\+<span class="hl-k">return<\/span> <span class="hl-n">42/);
+  assert.match(html, /diff-add">\+<span class="hl-k">const<\/span>/);
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.ok(!html.includes('<script>'));
+  const companionHighlight = new Function(codeHighlighterScript + '\nreturn highlightCode;')();
+  assert.equal(diffLinesHtml(multi, companionHighlight), html);
+  assert.match(renderStreamingMarkdown('```diff\n' + multi + '\n```'), /hl-k">const<\/span>/);
 });
