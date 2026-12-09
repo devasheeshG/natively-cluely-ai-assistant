@@ -13,8 +13,7 @@
 //
 // Covers: no horizontal overflow; the dock stays on screen; the feed is the
 // scroller and follows new answers only when already at the bottom; the jump
-// pill; interviewer transcript partial → final merge with de-dupe and no user
-// mic; action placeholders replaced in place by the labelled answer; typed
+// pill; simultaneous mic and interviewer partials and labelled finals; action placeholders replaced in place by the labelled answer; typed
 // question → echo reconciled → streamed answer; reconnect mid-stream without
 // doubled text; the transcript island's tap / flick / drag / tap-outside; the
 // split column; the Speak chip following the desktop recording (Stop, then
@@ -78,7 +77,7 @@ const bundleDir = path.join(REPO, 'node_modules', '.cache', 'phone-mirror-check'
 const bundlePath = path.join(bundleDir, 'PhoneMirrorService.cjs');
 await esbuild.build({
   entryPoints: [path.join(REPO, 'electron/services/PhoneMirrorService.ts')],
-  bundle: true, platform: 'node', format: 'cjs', packages: 'external', outfile: bundlePath, logLevel: 'warning',
+  bundle: true, platform: 'node', format: 'cjs', packages: 'external', external: ['../../premium/electron/services/LicenseManager'], outfile: bundlePath, logLevel: 'warning',
 });
 const { PhoneMirrorService } = await import(pathToFileURL(bundlePath).href);
 // The answer renderer main.ts registers (marked + the overlay's math and gist rules).
@@ -303,7 +302,7 @@ async function scenario(dev, scheme) {
     const partials = ['so walk me', 'so walk me through how', 'so walk me through how you would design the cache'];
     for (const p of partials) { svc.publishTranscript({ speaker: 'interviewer', text: p, final: false }); await sleep(120); }
     const liveText = await page.textContent('#txLines .tl.is-live');
-    check(tag, 'partial shows as the live line', liveText === partials[2], JSON.stringify(liveText));
+    check(tag, 'partial shows as the live line', liveText === 'Interviewer: ' + partials[2], JSON.stringify(liveText));
     const speaking = await page.getAttribute('#app', 'data-speaking');
     check(tag, 'speaking state while partials arrive', speaking === 'true');
     const split = await page.evaluate(() => window.matchMedia('(min-width: 760px) and (min-height: 500px)').matches);
@@ -313,14 +312,20 @@ async function scenario(dev, scheme) {
       check(tag, 'ticker ends with the words being spoken', tk.text.endsWith(partials[2]), JSON.stringify(tk.text));
       check(tag, 'ticker is one italic line', tk.h <= 26 && tk.italic === 'italic' && tk.ws === 'pre', JSON.stringify(tk));
     }
+    svc.publishTranscript({ speaker: 'user', text: 'my own mic', final: false });
+    await page.waitForFunction(() => document.querySelectorAll('#txLines .tl.is-live').length === 2);
     svc.publishTranscript({ speaker: 'interviewer', text: 'So, walk me through how you would design the cache?', final: true });
     svc.publishTranscript({ speaker: 'interviewer', text: 'So, walk me through how you would design the cache?', final: true }); // provider re-send
+    await page.waitForFunction(() => {
+      const live = [...document.querySelectorAll('#txLines .tl.is-live')];
+      return live.length === 1 && live[0].textContent === 'Me: my own mic';
+    });
     svc.publishTranscript({ speaker: 'user', text: 'my own mic words', final: true });
     await sleep(150);
     const lines = await page.$$eval('#txLines .tl', (ns) => ns.map((n) => ({ live: n.classList.contains('is-live'), text: n.lastChild ? n.lastChild.textContent : '' })));
-    check(tag, 'final replaces the partial, no duplicate, user mic absent', lines.length === 1 && !lines[0].live && lines[0].text === 'So, walk me through how you would design the cache?', JSON.stringify(lines));
+    check(tag, 'both speakers finish, with no duplicate', lines.length === 2 && lines.every(line => !line.live) && lines[0].text === 'Interviewer: So, walk me through how you would design the cache?' && lines[1].text === 'Me: my own mic words', JSON.stringify(lines));
     const tkAfterFinal = await page.textContent('#tkLine');
-    check(tag, 'ticker shows the final once, no user mic', tkAfterFinal === 'So, walk me through how you would design the cache?', JSON.stringify(tkAfterFinal));
+    check(tag, 'ticker labels both speakers', tkAfterFinal === 'Interviewer: So, walk me through how you would design the cache?  ·  Me: my own mic words', JSON.stringify(tkAfterFinal));
     svc.publishTranscript({ speaker: 'interviewer', text: 'And what happens when a region goes down', final: false });
     await sleep(200);
     await shot('02-transcript');
