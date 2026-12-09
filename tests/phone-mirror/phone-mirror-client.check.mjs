@@ -440,10 +440,17 @@ async function scenario(dev, scheme) {
       check(tag, 'ticker rolled to the newest words', roll.sw > roll.w && roll.left + roll.w >= roll.sw - 2 && roll.text.endsWith('15 regions without downtime?'), JSON.stringify({ left: roll.left, w: roll.w, sw: roll.sw }));
       await shot('06b-ticker');
       const h0 = (await geo(page)).tx.height;
-      await page.click('#txTicker');
-      await sleep(900);
+      const openHeight = await page.evaluate(() => {
+        const appHeight = document.getElementById('app').clientHeight;
+        const barHeight = document.getElementById('bar').offsetHeight;
+        const dockHeight = document.getElementById('dock').offsetHeight;
+        const room = appHeight - barHeight - dockHeight - 56;
+        return room < 200 ? appHeight - barHeight - 48 : Math.min(room, Math.round(appHeight * 0.66), 620);
+      });
+      await page.tap('#txTicker');
+      await txSettlesAt(page, openHeight);
       const h1 = (await geo(page)).tx.height;
-      check(tag, 'tap opens the transcript', h1 > h0 + 100, `${h0} → ${h1}`);
+      check(tag, 'tap opens the transcript', h1 > h0 + 100 && Math.abs(h1 - openHeight) < 2, `${h0} → ${h1}`);
       const scrollable = await page.$eval('#txBody', (n) => n.scrollHeight > n.clientHeight && getComputedStyle(n).overflowY === 'auto');
       check(tag, 'open transcript scrolls', scrollable);
       await shot('07-transcript-open');
@@ -462,14 +469,23 @@ async function scenario(dev, scheme) {
       for (let s = 1; s <= 20; s++) { await page.mouse.move(box.x, box.y + s * 16); await sleep(16); }
       await sleep(150);
       await page.mouse.up();
-      await sleep(900);
+      await txSettlesAt(page, openHeight);
       const h3 = (await geo(page)).tx.height;
-      check(tag, 'drag down opens it', h3 > h0 + 100, `${h3}`);
-      const gOpen = await geo(page);
-      await page.mouse.click(gOpen.vw / 2, gOpen.tx.bottom + 24);
+      check(tag, 'drag down opens it', h3 > h0 + 100 && Math.abs(h3 - openHeight) < 2, `${h3}`);
+      const outside = await page.evaluate(() => {
+        const scrim = document.getElementById('scrim');
+        const bounds = scrim.getBoundingClientRect();
+        const tx = document.getElementById('tx').getBoundingClientRect();
+        const x = bounds.left + bounds.width / 2;
+        for (let y = Math.ceil(tx.bottom) + 4; y < Math.min(bounds.bottom, innerHeight); y += 4) {
+          if (document.elementFromPoint(x, y) === scrim) return { x, y };
+        }
+        return null;
+      });
+      if (outside) await page.mouse.click(outside.x, outside.y);
       await txSettlesAt(page, h0);
       const h4 = (await geo(page)).tx.height;
-      check(tag, 'tap outside closes it', Math.abs(h4 - h0) < 2, `${h4}`);
+      check(tag, 'tap outside closes it', outside !== null && Math.abs(h4 - h0) < 2, `${h4}`);
     } else {
       const col = await page.$eval('#txBody', (n) => ({ sh: n.scrollHeight, ch: n.clientHeight, oy: getComputedStyle(n).overflowY }));
       check(tag, 'split: transcript column scrolls', col.sh > col.ch && col.oy === 'auto', JSON.stringify(col));
