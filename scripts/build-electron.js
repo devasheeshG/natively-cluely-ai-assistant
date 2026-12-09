@@ -12,11 +12,6 @@ const { build, context } = require('esbuild');
 // TS7-legal setting) — and tsc has not been the emitter for dist-electron for a
 // long time anyway. Type-checking in watch mode is `tsc --noEmit --watch`.
 const WATCH = process.argv.includes('--watch');
-// Fork pull requests cannot receive the repository secret needed to fetch the
-// private premium submodule. This opt-in mode still bundles every core Electron
-// entrypoint, but leaves private runtime imports unresolved for the packaged
-// premium build to supply. Normal development and release builds are unchanged.
-const CORE_SMOKE = process.env.NATIVELY_CORE_SMOKE === '1';
 const path = require('path');
 const fs = require('fs');
 
@@ -43,7 +38,9 @@ if (fs.existsSync(electronDir)) {
 
 // Also include premium electron files if they exist
 const premiumDir = path.resolve(rootDir, 'premium/electron');
-if (fs.existsSync(premiumDir)) {
+const hasPremiumSources = fs.existsSync(premiumDir);
+const CORE_SMOKE = process.env.NATIVELY_CORE_SMOKE === '1' || !hasPremiumSources;
+if (hasPremiumSources && !CORE_SMOKE) {
   entryPoints.push(...findTs(premiumDir).map(f => path.relative(rootDir, f)));
 }
 
@@ -209,7 +206,7 @@ if (WATCH) {
   }).catch(onFailure);
 } else {
   if (CORE_SMOKE) {
-    console.log('[build-electron] Core smoke mode: private premium imports are external');
+    console.log('[build-electron] Free build: optional premium modules are external');
   }
   build(buildOptions).then(() => {
     copyAssets();
