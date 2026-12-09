@@ -28,7 +28,7 @@ jobs:
       - run: node --experimental-strip-types --test electron/llm/__tests__/OpenAiNoSamplingParams.test.mjs electron/llm/__tests__/DirectAssistCore2026_08_29.test.mjs electron/services/__tests__/PhoneMirrorTranscript2026_09_26.test.mjs electron/services/__tests__/PhoneMirrorClientTemplate2026_09_26.test.mjs electron/services/__tests__/PhoneMirrorMarkdown2026_09_27.test.mjs electron/services/__tests__/ScreenshotCaptureRuntime.test.mjs electron/services/__tests__/ScreenshotQueueExternalImage2026_09_27.test.mjs electron/audio/__tests__/ElevenLabsQuotaError2026_11_01.test.mjs
 
   build-free-dmg:
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - name: Checkout
