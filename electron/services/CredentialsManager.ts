@@ -1131,7 +1131,8 @@ export class CredentialsManager {
     }
 
     public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech' {
-        const provider = this.credentials.sttProvider || 'none';
+        const saved = this.credentials.sttProvider;
+        const provider = saved === 'local-whisper' || saved === 'apple-speech' ? 'none' : saved || 'none';
         // Self-heal: if provider is 'none' but a Natively key exists, the user is in a
         // broken state (key cleared then re-entered via a path that skipped auto-promote,
         // or credentials restored from backup). Silently restore to 'natively' so STT works.
@@ -1243,7 +1244,10 @@ export class CredentialsManager {
         // the same prompt (measured), and faster output streaming — the
         // Cluely-class interactive latency target. Full Flash / Pro remain
         // user-selectable for harder problems.
-        return this.credentials.defaultModel || 'gemini-3.1-flash-lite';
+        const saved = this.credentials.defaultModel;
+        if (saved && !/^ollama(?:[-:/]|$)/i.test(saved)) return saved;
+        if (saved && this.getOpenaiApiKey()) return 'gpt-5.4';
+        return 'gemini-3.1-flash-lite';
     }
 
     /**
@@ -1881,7 +1885,7 @@ export class CredentialsManager {
     }
 
     public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech'): boolean {
-        if (this.refuseWriteWhileDegraded('set stt provider')) return false;
+        if (provider === 'local-whisper' || provider === 'apple-speech' || this.refuseWriteWhileDegraded('set stt provider')) return false;
         this.credentials.sttProvider = provider;
         const persisted = this.saveCredentials();
         console.log(`[CredentialsManager] STT Provider set to: ${provider}`);

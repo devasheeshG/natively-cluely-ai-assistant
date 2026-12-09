@@ -22,12 +22,12 @@ test('SettingsGuide: honest trial copy, purchases and keys move the guide, AI pr
   // The step 6 titles are planStepTitle's (firstRunGuideReview.test.mjs); main
   // judges plan_changed from its own sources (FirstRunGuideReview2026_11_10).
   for (const s of ["type: 'own_keys'", "type: 'keys_done'", "type: 'plan_changed'", 'getTrialStatus', 'planStepTitle(',
-    'getStoredCredentials', 'getSttProvider', 'getEmbeddingStatus', 'onCredentialsChanged', 'onLicenseStatusChanged',
+    'getStoredCredentials', 'getSttProvider', 'onCredentialsChanged', 'onLicenseStatusChanged',
     "'Use my own keys'", "'Set up Natively your way.'", '[data-guide="nav-plans"]', '[data-guide="nav-ai-providers"]']) {
     assert.ok(g.includes(s), s);
   }
-  const order = ["tr('AI provider')", "tr('Speech-to-text')", "tr('Retrieval')"].map((s) => g.indexOf(s));
-  assert.ok(order.every((i) => i > 0) && order[0] < order[1] && order[1] < order[2], 'AI provider, then speech-to-text, then retrieval');
+  const order = ["tr('AI provider')", "tr('Speech-to-text')"].map((s) => g.indexOf(s));
+  assert.ok(order.every((i) => i > 0) && order[0] < order[1] , 'AI provider, then speech-to-text');
 });
 
 test('Help can show the guide again', () => {

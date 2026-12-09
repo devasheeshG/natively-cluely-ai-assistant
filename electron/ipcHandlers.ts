@@ -12,7 +12,7 @@ import { setOpenAtLogin, getOpenAtLogin } from './utils/windowsTaskbarPolicy';
 import { normalizeMeetingSurface } from './utils/meetingSurface';
 import { isDeletableScreenshotPath } from './utils/screenshotPathPolicy';
 import { openInNotepadBlockReason, resumeBlockReason } from './services/meeting/meetingResume';
-import { ChatAttachmentStore, chatAttachmentImages, materializeChatPreviews } from './services/meeting/chatAttachments';
+import { ChatAttachmentStore, chatAttachmentImages, chatAttachmentOwner, materializeChatPreviews } from './services/meeting/chatAttachments';
 import { usageWithUnsentAttachments } from './services/meeting/chatAttachmentMetadata';
 import { micSettingsUri } from '../src/lib/micPermissionPolicy.mjs';
 import { resolveMacScreenStatus } from '../src/lib/permissionAttentionPolicy.mjs';
@@ -270,7 +270,7 @@ const DIRECT_ASSIST_REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const DIRECT_ASSIST_MAX_CURRENT_REQUEST_CHARS = 100_000;
 const DIRECT_ASSIST_MAX_CONTEXT_FIELD_CHARS = 200_000;
 const DIRECT_ASSIST_MAX_HISTORY_TURNS = 64;
-const DIRECT_ASSIST_MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+const DIRECT_ASSIST_MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 const DIRECT_ASSIST_IMAGE_MIMES: Readonly<Record<string, string>> = Object.freeze({
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -387,6 +387,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     listener: (event: any, ...args: any[]) => Promise<any> | any,
   ) => {
     ipcMain.removeHandler(channel);
+    if (/^(?:local-whisper-|apple-speech:|get-local-fallback-|run-local-fallback-)/.test(channel)) return;
     ipcMain.handle(channel, listener);
     registeredHandlers.set(channel, listener);
   };
@@ -5779,14 +5780,17 @@ export function initializeIpcHandlers(appState: AppState): void {
           // WithOutcome, as the V3 path: a provider that breaks off after its
           // first words ends the stream quietly, and only the outcome says so.
           const visualFiles = _manualAnswerArgs[1];
-          const { stream, outcome: manualStreamOutcome } = visualFiles?.length
+          const selected = (() => { try { return llmHelper.getDirectAssistSelection(); } catch { return undefined; } })();
+          const nativeContext = autoContextSnapshot && !context?.includes(autoContextSnapshot)
+            ? [autoContextSnapshot, context].filter(Boolean).join('\n\n') : context;
+          const { stream, outcome: manualStreamOutcome } = selected && (visualFiles?.length || (selected.provider === 'openai' && autoContextSnapshot))
             ? {
                 stream: llmHelper.streamDirectAssist({
                   requestId: String(myStreamId),
-                  selection: llmHelper.getDirectAssistSelection(),
+                  selection: selected,
                   systemPrompt: systemPromptOverride ?? 'Answer the user’s question using the attached screenshots and the current conversation.',
-                  userPrompt: context ? `${message}\n\n<recent_transcript>\n${context.replace(/<\/recent_transcript>/gi, '&lt;/recent_transcript&gt;')}\n</recent_transcript>` : message,
-                  imagePaths: visualFiles,
+                  userPrompt: nativeContext ? `${message}\n\n<recent_transcript>\n${nativeContext.replace(/<\/recent_transcript>/gi, '&lt;/recent_transcript&gt;')}\n</recent_transcript>` : message,
+                  imagePaths: visualFiles ?? [],
                 }, myController.signal),
                 outcome: { truncated: false },
               }
@@ -8674,11 +8678,13 @@ export function initializeIpcHandlers(appState: AppState): void {
       // Do not trust validateImagePath's original-path fallback: a path can
       // look allowlisted while a symlink/junction resolves outside userData.
       // Canonical containment is the authoritative Direct Assist boundary.
-      const canonicalPath = fs.realpathSync.native(rendererPath);
+      const archived = appState.getIntelligenceManager()?.archivedScreenshotPath?.(rendererPath);
+      const pathToRead = archived ?? rendererPath;
+      const canonicalPath = fs.realpathSync.native(pathToRead);
       if (!isDirectAssistCanonicalPathInsideRoot(canonicalUserDataDir, canonicalPath)) {
         return { ok: false, rejection: 'An image attachment was rejected.' };
       }
-      const validation = validateImagePath(rendererPath, userDataDir);
+      const validation = validateImagePath(pathToRead, userDataDir);
       if (!validation.isValid) {
         return { ok: false, rejection: 'An image attachment was rejected.' };
       }
@@ -9290,6 +9296,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       history,
       transcript: request.transcript,
       meetingTranscript,
+      preserveMeetingTranscript: true,
       imagePaths: request.imagePaths,
       requestedLanguage: request.requestedLanguage,
       requestedFormat: request.requestedFormat,
@@ -9628,7 +9635,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   safeHandle(
     'set-screen-understanding-mode',
     async (_, mode: 'vision_first' | 'vision_only' | 'private_vision') => {
-      if (!['vision_first', 'vision_only', 'private_vision'].includes(mode)) {
+      if (!['vision_first', 'vision_only'].includes(mode)) {
         return { success: false, error: 'invalid_mode' };
       }
       // CR-04: report the REAL outcome. A refused write used to return success
@@ -10450,174 +10457,6 @@ export function initializeIpcHandlers(appState: AppState): void {
     };
   });
 
-  // Every renderer consumer of this handler is a model PICKER, so it answers
-  // with generation-capable models only — an embedding model such as the
-  // nomic-embed-text Natively pulls for retrieval is not something you can chat
-  // with, and offering it produced a failure at generation time far from the
-  // setting that caused it. Liveness is a different question and has its own
-  // handler ('is-ollama-reachable'); do not re-derive it from this list.
-  safeHandle('get-available-ollama-models', async () => {
-    try {
-      const llmHelper = appState.processingHelper.getLLMHelper();
-      const models = await llmHelper.getOllamaGenerationModels();
-      return models;
-    } catch (error: any) {
-      // console.error("Error getting Ollama models:", error);
-      throw error;
-    }
-  });
-
-  // Whether a LOCAL VISION model is actually installed — not merely whether
-  // Ollama has any model at all.
-  //
-  // The Privacy panel used to answer this with `ollamaModels.length > 0`, which
-  // counts `llama3` and `nomic-embed-text`. Enforcement asks a strictly narrower
-  // question (`checkOllamaAvailable(needsVision)` -> `getModelCapabilities(id,
-  // true).supportsImages`, LLMHelper.ts:1387), so a text-only install made the
-  // UI suppress its own "no local vision model" warning and show an "On-device"
-  // pill for screenshots that would then fail or be dropped.
-  //
-  // This handler exists so the indicator and the gate share ONE predicate. Do
-  // not reimplement the capability test in the renderer: `ollamaSupportsImages`
-  // lives in the main process (electron/llm/modelCapabilities.ts), and a second
-  // copy is exactly how the two drifted apart the first time.
-  //
-  // Deliberately Ollama-only, matching `isLocalVisionProvider()` in
-  // electron/llm/visionPolicy.ts. NOT `anyLocalVisionProviderConfigured()`,
-  // which counts a configured Codex CLI as "local" even though Codex routes to
-  // chatgpt.com — claiming that as on-device would restate the very lie the
-  // "Cloud vision is never called" copy is being corrected for.
-  // The Settings pane polls this every 3s while it is open. Each probe costs an
-  // Ollama GET /api/tags plus a POST /api/show, so the naive shape — two awaited
-  // probes per call — was four SERIAL round trips every three seconds, able to
-  // outrun the interval on a slow daemon. Coalesced below: the two probes run
-  // concurrently, and a short TTL collapses the poll to at most one probe pair
-  // per window. The TTL is deliberately well under the poll interval so the
-  // indicator still reflects a provider switch made in this same window.
-  let localFallbackCache: { at: number; value: { text: boolean; vision: boolean } } | null = null;
-  let localFallbackInFlight: Promise<{ text: boolean; vision: boolean }> | null = null;
-  const LOCAL_FALLBACK_TTL_MS = 2000;
-
-  safeHandle('get-local-fallback-status', async () => {
-    const now = Date.now();
-    if (localFallbackCache && now - localFallbackCache.at < LOCAL_FALLBACK_TTL_MS) {
-      return localFallbackCache.value;
-    }
-    // Single-flight: overlapping polls share one probe instead of stacking.
-    if (localFallbackInFlight) return localFallbackInFlight;
-
-    localFallbackInFlight = (async () => {
-      try {
-        const llmHelper = appState.processingHelper.getLLMHelper();
-        const [text, vision] = await Promise.all([
-          llmHelper.scopeFallbackAvailable(false),
-          llmHelper.scopeFallbackAvailable(true),
-        ]);
-        const value = { text, vision };
-        localFallbackCache = { at: Date.now(), value };
-        return value;
-      } catch {
-        // Fail CLOSED for a privacy indicator: if we cannot establish that a
-        // local fallback exists, we must not claim on-device handling. Not
-        // cached — a transient daemon blip should not pin the badge to false.
-        return { text: false, vision: false };
-      } finally {
-        localFallbackInFlight = null;
-      }
-    })();
-    return localFallbackInFlight;
-  });
-
-  // Liveness probe distinct from get-available-ollama-models. Lets callers tell
-  // "Ollama daemon is down" apart from "Ollama is up but has no models pulled"
-  // so they don't destructively restart a healthy daemon (see ModelSelectorWindow).
-  safeHandle('is-ollama-reachable', async () => {
-    try {
-      const llmHelper = appState.processingHelper.getLLMHelper();
-      return await llmHelper.isOllamaReachable();
-    } catch {
-      return false;
-    }
-  });
-
-  safeHandle('switch-to-ollama', async (_, model?: string, url?: string) => {
-    try {
-      const { OllamaManager } = require('./services/OllamaManager');
-      const status = await OllamaManager.getInstance().ensureRunning({ reason: 'selected-model', selectedModel: model, url });
-      if (status.health === 'missing_optional_dependency' || status.health === 'unavailable') {
-        return { success: false, error: status.message };
-      }
-      const llmHelper = appState.processingHelper.getLLMHelper();
-      await llmHelper.switchToOllama(model, url);
-      // Warm + pin the local model off the hot path so the FIRST live question
-      // doesn't pay the cold weight-load tax (8-12s for a 7-9B model) that would
-      // otherwise blow the live first-token deadline. Fire-and-forget; never
-      // blocks the switch. prewarmPromptCache itself no-ops for non-Ollama.
-      if (llmHelper.isUsingOllama()) {
-        llmHelper.prewarmPromptCache().catch((_e: any): void => {});
-      }
-      return { success: true };
-    } catch (error: any) {
-      // console.error("Error switching to Ollama:", error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('force-restart-ollama', async () => {
-    try {
-      const llmHelper = appState.processingHelper.getLLMHelper();
-      // Gate on user selection — fresh users should never have Ollama spawned
-      // by a stray IPC the renderer fires on mount.
-      if (!llmHelper.isUsingOllama()) {
-        console.log('[IPC force-restart-ollama] Ollama not selected — no-op.');
-        return { success: false, reason: 'ollama-not-selected' };
-      }
-      const success = await llmHelper.forceRestartOllama();
-      return { success };
-    } catch (error: any) {
-      console.error('Error force restarting Ollama:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('restart-ollama', async () => {
-    try {
-      const llmHelper = appState.processingHelper.getLLMHelper();
-      if (!llmHelper.isUsingOllama()) {
-        console.log('[IPC restart-ollama] Ollama not selected — no-op.');
-        return false;
-      }
-      // First try to kill it if it's running
-      await llmHelper.forceRestartOllama();
-
-      // The forceRestartOllama now calls OllamaManager.ensureRunning internally
-      // so we don't need to do it again here.
-
-      return true;
-    } catch (error: any) {
-      console.error('[IPC restart-ollama] Failed to restart:', error);
-      return false;
-    }
-  });
-
-  safeHandle('ensure-ollama-running', async () => {
-    try {
-      const llmHelper = appState.processingHelper.getLLMHelper();
-      if (!llmHelper.isUsingOllama()) {
-        console.log('[IPC ensure-ollama-running] Ollama not selected — no-op.');
-        return { success: false, reason: 'ollama-not-selected' };
-      }
-      const { OllamaManager } = require('./services/OllamaManager');
-      const status = await OllamaManager.getInstance().ensureRunning({
-        reason: 'user-action',
-        selectedModel: llmHelper.getCurrentModel(),
-      });
-      return { success: status.health === 'ready' || status.health === 'degraded', status };
-    } catch (error: any) {
-      return { success: false, message: error.message };
-    }
-  });
-
   safeHandle('switch-to-gemini', async (_, apiKey?: string, modelId?: string) => {
     try {
       const llmHelper = appState.processingHelper.getLLMHelper();
@@ -11101,6 +10940,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       const prevUrl = cm.getLitellmBaseURL() || '';
       const prevMaxTokens = cm.getLitellmMaxTokens();
       const newUrl = config?.baseURL || '';
+      if (newUrl.trim() && !(require('./utils/curlUtils') as typeof import('./utils/curlUtils')).validateUrlForSsrf(newUrl).isValid) {
+        return { success: false, error: 'Cloud gateways require a public endpoint.' };
+      }
       const requestedKey = config?.apiKey || '';
       const effectiveNewKey = newUrl.trim() ? (requestedKey.trim() || prevKey) : '';
       const requestedMaxTokens = Number(config?.maxTokens);
@@ -11210,6 +11052,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       const prevUrl = cm.getNinerouterBaseURL() || '';
       const prevMaxTokens = cm.getNinerouterMaxTokens();
       const newUrl = config?.baseURL || '';
+      if (newUrl.trim() && !(require('./utils/curlUtils') as typeof import('./utils/curlUtils')).validateUrlForSsrf(newUrl).isValid) {
+        return { success: false, error: 'Cloud gateways require a public endpoint.' };
+      }
       const requestedKey = config?.apiKey || '';
       const effectiveNewKey = newUrl.trim() ? (requestedKey.trim() || prevKey) : '';
       const requestedMaxTokens = Number(config?.maxTokens);
@@ -13129,6 +12974,11 @@ export function initializeIpcHandlers(appState: AppState): void {
     // module exists to prevent.
     if (!TEXT_PLACEHOLDER_RE.test((provider as any).curlCommand)) {
       return { ok: false, error: 'curlCommand must contain {{TEXT}} placeholder for the prompt' };
+    }
+
+    const { customProviderIsLocal } = require('./llm/visionCapability') as typeof import('./llm/visionCapability');
+    if (customProviderIsLocal(provider as { curlCommand: string })) {
+      return { ok: false, error: 'Cloud providers require a public endpoint.' };
     }
 
     if ('responseTier' in provider && !isOpenAiResponseTier(provider.responseTier)) {
@@ -15222,6 +15072,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   safeHandle('set-model', async (_, modelId: string) => {
+    if (/^ollama(?:[-:/]|$)/i.test(modelId)) return { success: false, error: 'Choose a cloud model.' };
     try {
       const llmHelper = appState.processingHelper.getLLMHelper();
       const { CredentialsManager } = require('./services/CredentialsManager');
@@ -15540,7 +15391,17 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (details && isNotesPendingStatus(details.summaryStatus) && appState.getIntelligenceManager()?.settleAbandonedNotes(id)) {
       details = db.getMeetingDetails(id);
     }
-    return details && { ...details, usage: details.usage && usageWithUnsentAttachments(details.usage).map(entry => ({ ...entry, images: chatAttachmentImages(id, entry) })) };
+    if (!details) return details;
+    const store = new ChatAttachmentStore(app.getPath('userData'));
+    const owner = chatAttachmentOwner(id);
+    return { ...details, usage: details.usage && usageWithUnsentAttachments(details.usage).map(entry => {
+      const availableIds = (entry.attachmentIds ?? []).filter(attachmentId => store.resolve(owner, attachmentId) !== null);
+      return {
+        ...entry,
+        images: chatAttachmentImages(id, { ...entry, attachmentIds: availableIds }),
+        missingScreenshotCount: (entry.attachmentIds?.length ?? 0) - availableIds.length,
+      };
+    }) };
   });
 
   // Local keyword search over saved meeting titles, notes and transcript lines.
@@ -20588,7 +20449,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       // as gemini-chat-stream so Recap / Follow Up / What to Answer see phone turns.
       let context: string | undefined;
       try {
-        const snap = intelligenceManager.getFormattedContext(100);
+        const snap = appState.getIsMeetingActive() ? intelligenceManager.getFormattedSpeech(Number.POSITIVE_INFINITY) : '';
         if (snap && snap.trim().length > 0) {
           context = phoneDocGrounded ? stripPriorAssistantTurns(snap) : snap;
           if (phoneDocGrounded && context.trim().length === 0) context = undefined;
@@ -20798,7 +20659,18 @@ export function initializeIpcHandlers(appState: AppState): void {
         // The design on the table joins this turn's context (a follow-up typed
         // on the phone refines the design drawn on the desktop).
         if (phoneDiagramTurn) context = withDiagramTurnBlock(context, phoneDiagramTurn) || context;
-        const stream = llmHelper.streamChat(message, mergeChatImages(phoneImagePaths, latestMeetingImages(myPhoneConversationKey)), context, phoneBasePrompt(resolveCodingPromptSignals({ answerType: phoneRouteOptions?.answerType as any, question: message }), 'live'), false, false, [], phoneController.signal, undefined, { ...phoneRouteOptions, meetingPreparation: llmHelper.getMeetingPreparation() });
+        const visualFiles = mergeChatImages(phoneImagePaths, latestMeetingImages(myPhoneConversationKey));
+        const systemPrompt = phoneBasePrompt(resolveCodingPromptSignals({ answerType: phoneRouteOptions?.answerType as any, question: message }), 'live');
+        const selected = (() => { try { return llmHelper.getDirectAssistSelection(); } catch { return undefined; } })();
+        const stream = selected && (visualFiles?.length || (selected.provider === 'openai' && phoneHasLiveTranscript))
+          ? llmHelper.streamDirectAssist({
+              requestId: String(myStreamId),
+              selection: selected,
+              systemPrompt: systemPrompt ?? 'Answer using the current meeting and attached screenshots.',
+              userPrompt: context ? `${message}\n\n<recent_transcript>\n${context.replace(/<\/recent_transcript>/gi, '&lt;/recent_transcript&gt;')}\n</recent_transcript>` : message,
+              imagePaths: visualFiles ?? [],
+            }, phoneController.signal)
+          : llmHelper.streamChat(message, visualFiles, context, systemPrompt, false, false, [], phoneController.signal, undefined, { ...phoneRouteOptions, meetingPreparation: llmHelper.getMeetingPreparation() });
         let full = '';
         let phoneSuperseded = false;
         // Deadline-guarded (Issue 1) — this is a live streaming surface too: a hung

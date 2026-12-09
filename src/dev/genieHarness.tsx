@@ -45,7 +45,6 @@ import { motion } from 'framer-motion';
 import '../index.css';
 import { GenieModal } from '../components/ui/GenieModal';
 import { NativelyQuotaBanner } from '../components/NativelyQuotaBanner';
-import { HindsightStatusBanner } from '../components/HindsightStatusBanner';
 import { ProviderChangeNotice, type ProviderChangeWarning, type ReindexProgress, type EmbeddingDegradedNotice } from '../components/ProviderChangeNotice';
 import { NativelyApiPromoToaster } from '../premium';
 
@@ -76,7 +75,6 @@ const NOTICES = new URLSearchParams(location.search).get('notices') === '1';
 
 // The IPC the corner notices listen to, stood in for: a quota reading past
 // 90 % and a Hindsight status the driver pushes.
-let pushHindsight: ((s: { state: string; reason?: string; logPath?: string }) => void) | null = null;
 if (NOTICES) {
   (window as any).electronAPI = {
     ...(window as any).electronAPI,
@@ -92,8 +90,6 @@ if (NOTICES) {
         knowledge: { embedding: { used: 1_890_000, limit: 2_000_000 }, reranker: { used: 900_000, limit: 5_000_000 } },
       },
     }),
-    onHindsightStatus: (handler: typeof pushHindsight) => { pushHindsight = handler; return () => { pushHindsight = null; }; },
-    openHindsightLog: async () => ({ ok: true }),
     openExternal: () => {},
     openSettingsTab: async (tab: string) => { (window as any).__openedSettingsTab = tab; },
   };
@@ -133,8 +129,6 @@ function NoticesStage() {
     (window as any).__notices = {
       // A fresh quota banner: it checks usage 3 s after it mounts, as at start-up.
       quota: () => setQuotaKey(k => k + 1),
-      hindsight: (state: string, reason?: string) =>
-        pushHindsight?.({ state, reason, logPath: state === 'spawning' || state === 'ready' ? undefined : '~/Library/Logs/Natively/hindsight-server.log' }),
       provider: () => setWarning({ count: 12, oldProvider: 'OpenAI', newProvider: 'Gemini' }),
       progress: (done: number, total: number) => setProgress({ done, total }),
       clearProgress: () => setProgress(null),
@@ -145,7 +139,6 @@ function NoticesStage() {
   return (
     <>
       {quotaKey > 0 && <NativelyQuotaBanner key={quotaKey} />}
-      <HindsightStatusBanner variant="floating-card" />
       <ProviderChangeNotice
         open={!!warning || !!progress || !!degraded}
         warning={warning}

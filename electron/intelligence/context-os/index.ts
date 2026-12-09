@@ -111,12 +111,6 @@ export {
   detectFollowUpSourceSwitch,
 } from './recapFollowUp';
 export {
-  toRecalledMemoryEvidence,
-  recalledMemoryToEvidenceItems,
-  renderHindsightRecallBlock,
-  type RecalledMemoryEvidence,
-} from './hindsightEvidence';
-export {
   renderContractForPrompt,
   renderEvidencePackForPrompt,
   renderEvidencePackWithManifest,

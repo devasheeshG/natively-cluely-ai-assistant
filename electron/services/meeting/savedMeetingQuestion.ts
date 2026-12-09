@@ -9,7 +9,9 @@ export function savedMeetingQuestion(meeting: Meeting, query: string, userData: 
     const imagePaths = new ChatAttachmentStore(userData).resolveMeetingFiles(meeting.id, usage.map(entry => ({
         attachmentIds: entry.attachmentIds?.filter(id => !privateIds.has(id)),
     })));
-    const notes = meeting.detailedSummary ?? meeting.summary;
+    const { crossMeeting: _oldRecall, meetingMemory: _oldMemory, ...summary } =
+        (meeting.detailedSummary ?? {}) as NonNullable<Meeting['detailedSummary']> & { crossMeeting?: unknown; meetingMemory?: unknown };
+    const notes = meeting.detailedSummary ? summary : meeting.summary;
     const evidence = {
         title: meeting.title,
         preparation: meeting.preparation,

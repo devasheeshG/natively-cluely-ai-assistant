@@ -14,6 +14,7 @@ import '../ui-components/LiquidGlassButton.css';
 
 import { DiagramAwareMarkdown } from './diagram/DiagramAwareMarkdown';
 import { renderChatMarkdown } from './chatMarkdown';
+import { useT } from '../i18n';
 
 /** How long the chat waits for a stream's done event after its query call returns. */
 const STREAM_SETTLE_MS = 3000;
@@ -31,6 +32,7 @@ interface Message {
 }
 
 interface MeetingContext {
+    missingScreenshotCount?: number;
     id?: string;  // Required for RAG queries
     history?: Message[];
     title: string;
@@ -142,6 +144,7 @@ const MeetingChatOverlay: React.FC<MeetingChatOverlayProps> = ({
     initialQuery = '',
     // onNewQuery
 }) => {
+    const t = useT();
     const [messages, setMessages] = useState<Message[]>(() => meetingContext.history ?? []);
     const [chatState, setChatState] = useState<ChatState>('idle');
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -580,6 +583,11 @@ ${contextString}`;
 
                         {/* Messages area - scrollable */}
                         <div className="flex-1 overflow-y-auto px-6 py-4 pb-32 custom-scrollbar">
+                            {Boolean(meetingContext.missingScreenshotCount) && (
+                                <p role="status" className="mb-4 text-sm text-text-secondary">
+                                    {t('Some screenshots are missing from this chat.')} ({meetingContext.missingScreenshotCount})
+                                </p>
+                            )}
                             {messages.map((msg) => (
                                 msg.role === 'user'
                                     ? <UserMessage key={msg.id} content={msg.content} />

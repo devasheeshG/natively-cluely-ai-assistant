@@ -157,7 +157,7 @@ test('no script decides "was I invoked directly" by comparing import.meta.url wi
   assert.deepEqual(offenders, [], 'use isEntryScript(import.meta.url) from scripts/lib/is-entry-script.mjs');
   for (const rel of [
     'scripts/run-with-env.mjs', 'scripts/verify-packaged-local-assets.mjs', 'benchmarks/reranker-eval/score.mjs',
-    'scripts/publish-github-release.mjs', 'scripts/write-mac-update-manifest.mjs', 'scripts/hindsight-llm-config.mjs',
+    'scripts/publish-github-release.mjs', 'scripts/write-mac-update-manifest.mjs',
   ]) {
     assert.match(fs.readFileSync(path.join(REPO, rel), 'utf8'), /isEntryScript\(import\.meta\.url\)/, `${rel} must use the shared guard`);
   }

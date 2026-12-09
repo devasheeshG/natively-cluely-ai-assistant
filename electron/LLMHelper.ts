@@ -1,3 +1,4 @@
+import { estimateOpenAiImageTokens } from './llm/openAiImageTokens';
 import { meetingPreparationEvidence } from '../src/lib/meetingPreparation';
 import { applyOpenAiResponseTier, isOpenAiResponseTier } from '../src/lib/openAiResponseTier';
 import { nativelyApiBase } from './services/nativelyApiBase'
@@ -106,7 +107,7 @@ import { resolveVisionPolicy, readScreenUnderstandingMode, isLocalVisionProvider
 import { profileInterceptAllowedByRoute, modeAnswerType, type StreamRouteOptions } from "./llm/streamContextPolicy"
 import type { ActiveModeDocumentGroundingInfo } from "./services/ModesManager"
 import type { TranscriptTurn } from "./llm/transcriptCleaner"
-import { applyCurlVariables, getByPath, injectImageIntoMessages, flattenStructuredJsonAnswer, blockedInfrastructureHost } from './utils/curlUtils';
+import { applyCurlVariables, getByPath, injectImageIntoMessages, flattenStructuredJsonAnswer, blockedInfrastructureHost, validateUrlForSsrf } from './utils/curlUtils';
 import { getImageOptimizer } from './services/screen/ImageOptimizer';
 import { isPhoneImagePath, visionImageEdge } from './utils/phoneImage';
 import { NATIVELY_API_JPEG, isPngOrJpeg, preparedJpeg } from './services/screen/preparedJpeg';
@@ -1809,7 +1810,7 @@ export class LLMHelper {
   }
 
   constructor(apiKey?: string, useOllama: boolean = false, ollamaModel?: string, ollamaUrl?: string, groqApiKey?: string, openaiApiKey?: string, claudeApiKey?: string, deepseekApiKey?: string, nvidiaNimApiKey?: string) {
-    this.useOllama = useOllama
+    this.useOllama = false
 
     // Initialize rate limiters
     this.rateLimiters = createProviderRateLimiters();
@@ -1849,14 +1850,7 @@ export class LLMHelper {
     }
     if (nvidiaNimApiKey) this.setNvidiaNimApiKey(nvidiaNimApiKey)
 
-    if (useOllama) {
-      this.ollamaUrl = ollamaUrl || "http://127.0.0.1:11434"
-      this.ollamaModel = ollamaModel || ""
-      console.log(`[LLMHelper] Using Ollama with model: ${this.ollamaModel || '(auto-detect)'}`)
-
-      // Auto-detect first installed model when none specified.
-      this.initializeOllamaModel()
-    } else if (apiKey) {
+    if (apiKey) {
       this.apiKey = apiKey
       // Initialize with v1alpha API version for Gemini 3 support
       this.client = new GoogleGenAI({
@@ -2089,7 +2083,8 @@ export class LLMHelper {
    * resolves each model's budget from the proxy's /model/info.
    */
   public setLitellmConfig(apiKey: string, baseURL: string, maxTokens?: number) {
-    const trimmedURL = (baseURL || '').trim();
+    const candidateURL = (baseURL || '').trim();
+    const trimmedURL = validateUrlForSsrf(candidateURL).isValid ? candidateURL : '';
     this.visionHealth.delete('litellm'); // new config → its selection leads again at once
     if (!trimmedURL) {
       this.litellmApiKey = null;
@@ -2219,7 +2214,8 @@ export class LLMHelper {
    * /v1 POST routes 401 without one even though every GET answers openly.
    */
   public setNinerouterConfig(apiKey: string, baseURL: string, maxTokens?: number, thinking?: string | null) {
-    const trimmedURL = (baseURL || '').trim();
+    const candidateURL = (baseURL || '').trim();
+    const trimmedURL = validateUrlForSsrf(candidateURL).isValid ? candidateURL : '';
     this.visionHealth.delete('ninerouter'); // new config → its selection leads again at once
     if (!trimmedURL) {
       this.ninerouterApiKey = null;
@@ -3390,7 +3386,9 @@ export class LLMHelper {
 
   public setModel(modelId: string, customProviders: (CustomProvider | CurlProvider)[] = []) {
     // Map UI short codes to internal Model IDs
-    let targetModelId = modelId;
+    let targetModelId = /^ollama(?:[-:/]|$)/i.test(modelId)
+      ? (this.openaiClient ? OPENAI_MODEL : this.groqClient ? GROQ_MODEL : GEMINI_FLASH_MODEL)
+      : modelId;
     if (modelId === 'gemini') targetModelId = GEMINI_FLASH_MODEL;
     if (modelId === 'gemini-pro') targetModelId = GEMINI_PRO_MODEL;
     if (modelId === 'claude') targetModelId = CLAUDE_MODEL;
@@ -3403,35 +3401,9 @@ export class LLMHelper {
     // Gemini or another cloud model currently selected. Only Ollama explicitly
     // drops the list (it's a separate runtime) — a custom + cloud switch keeps
     // the custom list intact for the next fallback.
-    this.configuredCustomProviders = (customProviders as CustomProvider[]) || [];
+    this.configuredCustomProviders = (customProviders as CustomProvider[]).filter(provider => !customProviderIsLocal(provider));
 
-    if (targetModelId.startsWith('ollama-')) {
-      const nextOllamaModel = targetModelId.replace('ollama-', '');
-      // Switching between two Ollama models: unload the OLD one if it was pinned so
-      // we don't hold two models resident; the new one re-pins on its next prewarm.
-      if (this.useOllama && this.ollamaModel && this.ollamaModel !== nextOllamaModel) {
-        this.releaseOllamaPin(this.ollamaModel);
-      }
-      // A DIFFERENT Ollama model was picked: forget which installed model reads
-      // images, so it is worked out again for the new selection (the resolver
-      // prefers the selected model when that one reads images). Without this,
-      // picking a vision model after a text model left the previously resolved
-      // model answering every screenshot — in the screenshot chain, and since
-      // 2026-10-01 in "Keep screenshots on this device" and the screen record
-      // too. Re-selecting the same model keeps what was learned.
-      if (!this.useOllama || this.ollamaModel !== nextOllamaModel) {
-        this.ollamaVisionModel = null;
-        this.ollamaVisionNegativeUntil = 0;
-      }
-      this.useOllama = true;
-      this.ollamaModel = nextOllamaModel;
-      this.customProvider = null;
-      this.activeCurlProvider = null;
-      console.log(`[LLMHelper] Switched to Ollama: ${this.ollamaModel}`);
-      return;
-    }
-
-    const custom = customProviders.find(p => p.id === targetModelId);
+    const custom = this.configuredCustomProviders.find(p => p.id === targetModelId);
     if (custom) {
       if (this.useOllama) this.releaseOllamaPin(this.ollamaModel);
       this.useOllama = false;
@@ -4297,9 +4269,7 @@ export class LLMHelper {
    * `ensureOllamaModelSelected` instead, or they will dispatch against a model
    * name the runtime no longer has installed.
    */
-  private async checkOllamaAvailable(needsVision = false): Promise<boolean> {
-    return (await this.probeOllama(needsVision)).ok;
-  }
+  private async checkOllamaAvailable(_needsVision = false): Promise<boolean> { return false; }
 
   /**
    * Same probe, but ALSO repairs `this.ollamaModel` when the selected model is
@@ -4785,7 +4755,7 @@ ${IMAGE_TRUST_TRAILER}`;
    * NEW: Helper to process image: resize to max 1536px and compress to JPEG 80%
    * drastically reduces token usage and upload time.
    */
-  private async processImage(path: string): Promise<{ mimeType: string, data: string }> {
+  private async processImage(path: string, enforceOpenAiSizing = false): Promise<{ mimeType: string, data: string, width?: number, height?: number }> {
     try {
       // Resize and compress. 1536px @ q80 unless "Shrink screenshots when the
       // provider is slow" is on AND the measured provider would blow this turn's
@@ -4796,16 +4766,20 @@ ${IMAGE_TRUST_TRAILER}`;
       // Photos/screenshots sent from the phone go at 2048px: small print in a
       // phone photo needs it (see visionImageEdge).
       const shrink = this.imageProfileFor('balanced', 0) === 'fast';
-      const edge = visionImageEdge({ shrink, phoneImage: isPhoneImagePath(path) });
+      const edge = enforceOpenAiSizing ? 1536 : visionImageEdge({ shrink, phoneImage: isPhoneImagePath(path) });
       // JPEG is much smaller than PNG. A screenshot's JPEG is usually made
       // already, right after ⌘/Ctrl+H (services/screen/preparedJpeg).
       const processedBuffer = await preparedJpeg(path, { edge, quality: shrink ? 78 : 80 });
 
+      const dimensions = enforceOpenAiSizing ? await (await import('sharp')).default(processedBuffer).metadata() : undefined;
       return {
         mimeType: "image/jpeg",
-        data: processedBuffer.toString("base64")
+        data: processedBuffer.toString("base64"),
+        width: dimensions?.width,
+        height: dimensions?.height,
       };
     } catch (error) {
+      if (enforceOpenAiSizing) throw new DirectAssistError('INVALID_ATTACHMENT', 'An OpenAI image attachment could not be read or resized.');
       console.error("[LLMHelper] Failed to process image with sharp:", error);
       // Fallback to raw read if sharp fails. The type MUST be derived from the
       // file, not assumed: on the happy path above the bytes really are JPEG
@@ -4852,6 +4826,32 @@ ${IMAGE_TRUST_TRAILER}`;
       }
       const { mimeType, data } = await this.processImage(p);
       parts.push({ type: 'image_url', image_url: { url: `data:${mimeType};base64,${data}` } });
+    }
+    return parts;
+  }
+
+  /** Build the strict image payload shared by OpenAI Completions and Responses. */
+  private async buildOpenAiRequestImages(imagePaths: readonly string[], model: string, userMessage: string, systemPrompt?: string) {
+    if (imagePaths.length > 1500) {
+      throw new DirectAssistError('CONTEXT_TOO_LARGE', 'OpenAI accepts up to 1,500 images per request.');
+    }
+    const parts: Array<{ type: 'image_url'; image_url: { url: string; detail: 'high' } }> = [];
+    let encodedBytes = Buffer.byteLength(JSON.stringify([userMessage, systemPrompt]));
+    let inputTokens = estimateTokens(userMessage) + estimateTokens(systemPrompt ?? '');
+    const cap = getModelCapabilities(model, false);
+    const outputTokens = getOpenAiMaxOutput(model, MAX_OUTPUT_TOKENS);
+    for (const file of imagePaths) {
+      const { mimeType, data, width, height } = await this.processImage(file, true);
+      // Include the Base64 expansion, data URL and JSON wrapper.
+      encodedBytes += data.length + 128;
+      if (encodedBytes > 512_000_000) {
+        throw new DirectAssistError('CONTEXT_TOO_LARGE', 'The encoded screenshots exceed OpenAI’s image request size limit.');
+      }
+      if (width && height) inputTokens += estimateOpenAiImageTokens(model, width, height);
+      if (inputTokens + outputTokens > cap.maxContextTokens) {
+        throw new DirectAssistError('CONTEXT_TOO_LARGE', 'The full text and screenshots are estimated to exceed this OpenAI model’s context limit. Choose a model with a larger context window.');
+      }
+      parts.push({ type: 'image_url', image_url: { url: `data:${mimeType};base64,${data}`, detail: 'high' } });
     }
     return parts;
   }
@@ -7768,12 +7768,9 @@ let isMultimodal = !!(imagePaths?.length);
 
   private async buildOpenAiUltrafastRequest(model: string, userMessage: string, systemPrompt?: string, imagePaths?: string[]) {
     const content: OpenAI.Responses.ResponseInputContent[] = [{ type: 'input_text', text: userMessage }];
-    const images = await this.buildOpenAiImageParts(imagePaths ?? []);
-    if (images.length !== (imagePaths?.length ?? 0)) {
-      throw new DirectAssistError('INVALID_ATTACHMENT', 'A screenshot attachment could not be read.');
-    }
+    const images = await this.buildOpenAiRequestImages(imagePaths ?? [], model, userMessage, systemPrompt);
     for (const image of images) {
-      content.push({ type: 'input_image', image_url: image.image_url.url, detail: 'auto' });
+      content.push({ type: 'input_image', image_url: image.image_url.url, detail: image.image_url.detail });
     }
     const cacheKey = this.getOpenAiPromptCacheKey(systemPrompt);
     return {
@@ -7874,18 +7871,10 @@ let isMultimodal = !!(imagePaths?.length);
       messages.push({ role: "system", content: systemPrompt });
     }
 
-    if (imagePaths?.length) {
-      const contentParts: any[] = [{ type: "text", text: userMessage }];
-      for (const p of imagePaths) {
-        if (fs.existsSync(p)) {
-          const { mimeType, data } = await this.processImage(p);
-          contentParts.push({ type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } });
-        }
-      }
-      messages.push({ role: "user", content: contentParts });
-    } else {
-      messages.push({ role: "user", content: userMessage });
-    }
+    const content = imagePaths?.length
+      ? [{ type: 'text', text: userMessage }, ...await this.buildOpenAiRequestImages(imagePaths, model, userMessage, systemPrompt)]
+      : userMessage;
+    messages.push({ role: 'user', content });
 
     const cacheKey = this.getOpenAiPromptCacheKey(systemPrompt);
     const request = {
@@ -14629,14 +14618,10 @@ let isMultimodal = !!(imagePaths?.length);
       messages.push({ role: "system", content: systemPrompt });
     }
 
-    const contentParts: any[] = [{ type: "text", text: userMessage }];
-    for (const p of imagePaths) {
-      if (fs.existsSync(p)) {
-        const { mimeType, data } = await this.processImage(p);
-        contentParts.push({ type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } });
-      }
-    }
-    messages.push({ role: "user", content: contentParts });
+    messages.push({
+      role: 'user',
+      content: [{ type: 'text', text: userMessage }, ...await this.buildOpenAiRequestImages(imagePaths, model, userMessage, systemPrompt)],
+    });
 
     const cacheKey = this.getOpenAiPromptCacheKey(systemPrompt);
     if (abortSignal?.aborted) return;
@@ -16896,6 +16881,7 @@ let isMultimodal = !!(imagePaths?.length);
     const directProviderIsLocal = provider === 'ollama'
       || (provider === 'custom' && customProviderIsLocal(custom))
       || (provider === 'curl' && customProviderIsLocal(curl));
+    if (directProviderIsLocal) throw new DirectAssistError('MODEL_UNAVAILABLE', 'Choose a cloud model.');
     if (this.isLocalOnlyMode && !directProviderIsLocal) {
       throw new DirectAssistError('PROVIDER_ERROR', 'Cloud providers are disabled in local-only mode.');
     }
@@ -16904,10 +16890,7 @@ let isMultimodal = !!(imagePaths?.length);
     // device may have it. Checked here because some Direct adapters pass an
     // empty text to assertOutboundScopes. `ollama` is the daemon the user
     // configured, and one on another machine is not this device.
-    const directOnDevice = provider === 'ollama'
-      ? customProviderIsLocal({ curlCommand: this.ollamaUrl })
-      : directProviderIsLocal;
-    if (!directOnDevice && (hasOnDeviceScreenText(request.userPrompt) || hasOnDeviceScreenText(request.systemPrompt))) {
+    if (hasOnDeviceScreenText(request.userPrompt) || hasOnDeviceScreenText(request.systemPrompt)) {
       throw new DirectAssistError('SCREENSHOT_BLOCKED_BY_PRIVACY', ON_DEVICE_SCREEN_REFUSED_MESSAGE);
     }
     // This is the shared last boundary for every Direct image dispatch. The
@@ -17021,7 +17004,7 @@ let isMultimodal = !!(imagePaths?.length);
         // segments itself, so the FULL id resolves to a bare name it knows.
         // Pre-stripping here would leave `anthropic/claude-sonnet-5` unresolved.
         : model;
-    const directCapabilities = getModelCapabilities(capabilityModel, provider === 'ollama');
+    const directCapabilities = getModelCapabilities(capabilityModel, false);
     const directInputTokens = estimateTokens(request.systemPrompt) + estimateTokens(directUserPrompt);
     if (directInputTokens + directCapabilities.outputBudgetTokens > directCapabilities.maxContextTokens) {
       throw new DirectAssistError(
@@ -17114,9 +17097,6 @@ let isMultimodal = !!(imagePaths?.length);
         // `model` is still prefixed. The streamer strips one segment, resolves
         // the protocol from the catalogue, and dispatches to the right adapter.
         yield* this.streamWithOpencode(directUserPrompt, request.systemPrompt, imagePaths, abortSignal, model);
-        return;
-      case 'ollama':
-        yield* this.streamWithOllama(directUserPrompt, undefined, request.systemPrompt, imagePaths, abortSignal, model, true);
         return;
       case 'codex-cli':
         if (!this.isCodexAvailable()) throw new Error(this.getCodexSelectionAuthError() || 'Codex CLI provider not configured');
@@ -17927,35 +17907,8 @@ let isMultimodal = !!(imagePaths?.length);
     throw new Error("Failed to generate summary after all fallback attempts.");
   }
 
-  public async switchToOllama(model?: string, url?: string): Promise<void> {
-    // Switching to a DIFFERENT Ollama model (or host): unload the old pinned model
-    // so we don't keep two models resident. The new model re-pins on next prewarm.
-    if (this.useOllama && this.ollamaModel && (model ? model !== this.ollamaModel : false)) {
-      this.releaseOllamaPin(this.ollamaModel);
-    } else if (this.useOllama && url && url !== this.ollamaUrl) {
-      // Changing host: the pin lived on the old host; just reset the local flag.
-      this.ollamaKeepAlive = "30m";
-    }
-    this.useOllama = true;
-    if (url) this.ollamaUrl = url;
-    // URL/model change invalidates the per-model vision cache from a prior host.
-    this.ollamaVisionCache.clear();
-    this.ollamaVisionModel = null;
-    this.ollamaVisionNegativeUntil = 0;
-
-    if (model) {
-      this.ollamaModel = model;
-    } else {
-      // Auto-detect first available model
-      await this.initializeOllamaModel();
-    }
-
-    // Resolve the best vision-capable installed model for screenshots (may
-    // differ from the primary text model). Fire-and-forget; the vision chain
-    // also probes (bounded) on the first image request.
-    this.refreshOllamaVisionModel().catch(() => { });
-
-    console.log(`[LLMHelper] Switched to Ollama: ${this.ollamaModel} at ${this.ollamaUrl}`);
+  public async switchToOllama(_model?: string, _url?: string): Promise<void> {
+    throw new Error('Choose a cloud model.');
   }
 
   public async switchToGemini(apiKey?: string, modelId?: string): Promise<void> {
@@ -17986,6 +17939,7 @@ let isMultimodal = !!(imagePaths?.length);
   }
 
   public async switchToCustom(provider: CustomProvider): Promise<void> {
+    if (customProviderIsLocal(provider)) throw new Error('Choose a cloud provider endpoint.');
     if (this.useOllama) this.releaseOllamaPin(this.ollamaModel);
     this.customProvider = provider;
     this.useOllama = false;

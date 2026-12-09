@@ -297,29 +297,13 @@ describe('overlay → phone, executed', () => {
     assert.equal(lastRecording(), false);
   });
 
-  // The Answer chip's stop is usually answered by live search (rag:query-live),
-  // which streamed only to the overlay: the chip's Thinking waited 45 s and
-  // then said nothing came back.
-  test('a live search answer to the voice question reaches the phone', async () => {
-    const asked = 'How would you shard the ledger?';
-    const searchWith = (stream) => () => ({ isReady: () => true, getLiveMeetingId: () => 'live-test', queryMeeting: stream });
-    appState.getRAGManager = searchWith(async function* () { yield 'By account '; yield 'id.'; });
+  test('live RAG falls through without starting retrieval or emitting an answer', async () => {
+    const query = 'How would you shard the ledger?';
+    const before = phone.of('user').length;
+    appState.getRAGManager = () => { throw new Error('Retrieval should not run'); };
     try {
-      assert.deepEqual(await invokeHandlers.get('rag:query-live')({ sender: overlay.webContents }, { query: asked }), { success: true });
-      await settle(40);
-      const question = phone.of('user').at(-1);
-      assert.equal(question.content, asked);
-      assert.equal(question.awaiting, true, 'Thinking under it until the words arrive');
-      const id = question.id.replace(/^u:/, '');
-      assert.deepEqual(phone.of('token').filter((f) => f.streamId === id).map((f) => f.token), ['By account ', 'id.']);
-      assert.equal(phone.of('done').at(-1).streamId, id);
-
-      // Nothing found: the chat fallback publishes the question itself.
-      const questions = phone.of('user').length;
-      appState.getRAGManager = searchWith(async function* () { throw new Error('NO_RELEVANT_CONTEXT'); });
-      assert.deepEqual(await invokeHandlers.get('rag:query-live')({ sender: overlay.webContents }, { query: asked }), { fallback: true });
-      await settle(40);
-      assert.equal(phone.of('user').length, questions);
+      assert.deepEqual(await invokeHandlers.get('rag:query-live')({ sender: overlay.webContents }, { query }), { fallback: true });
+      assert.equal(phone.of('user').length, before);
     } finally {
       delete appState.getRAGManager;
     }

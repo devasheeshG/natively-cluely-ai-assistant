@@ -136,40 +136,6 @@ const ModelSelectorWindow = () => {
                     ? codexModelOptions(await window.electronAPI?.getCodexCliModels?.().catch(() => undefined))
                     : [];
 
-                // 4. Ollama
-                let ollamaModels: string[] = [];
-                try {
-                    let oModels = await window.electronAPI?.getAvailableOllamaModels?.();
-
-                    // If no models found, the daemon might be DOWN — or it might
-                    // simply be UP with zero models pulled. Only restart in the
-                    // former case: getAvailableOllamaModels returns [] for BOTH,
-                    // and forceRestartOllama does a `kill -9` that would tear down a
-                    // perfectly healthy user-managed daemon (and abort an in-flight
-                    // embedding-model pull). Probe reachability first.
-                    if (!oModels || oModels.length === 0) {
-                        try {
-                            const reachable = await window.electronAPI?.isOllamaReachable?.();
-                            // Reachable === false means the daemon isn't answering; only
-                            // then is a restart warranted. If reachable (or the probe is
-                            // unavailable on an older preload → undefined), leave it alone.
-                            if (reachable === false && window.electronAPI?.forceRestartOllama) {
-                                await window.electronAPI.forceRestartOllama();
-                                // Wait a moment for server to come up
-                                await new Promise(resolve => setTimeout(resolve, 1500));
-                                // Retry fetch
-                                oModels = await window.electronAPI?.getAvailableOllamaModels?.();
-                            }
-                        } catch (e) {
-                            console.warn("Retrying Ollama failed", e);
-                        }
-                    }
-
-                    if (oModels) ollamaModels = oModels;
-                } catch (e) {
-                    // Ignore ollama errors here
-                }
-
                 // Build the list
                 const models: ModelOption[] = [];
 
@@ -212,9 +178,6 @@ const ModelSelectorWindow = () => {
                 }
 
                 // Ollama
-                ollamaModels.forEach((m: string) => {
-                    models.push({ id: `ollama-${m}`, name: `${m} (Local)`, type: 'ollama' });
-                });
 
                 // LiteLLM proxy — auto-discovered from the configured proxy's /v1/models.
                 // Wrapped in try/catch so a missing/offline proxy never blocks the list.

@@ -2286,3 +2286,19 @@ test('the free app cannot re-enable removed cross-session retrieval through old 
     }
   }
 });
+
+test('a live meeting request preserves the full transcript or explicitly fails the model budget', async () => {
+  const { prepareDirectAssistPrompt } = await loadDirectAssist();
+  const meetingTranscript = '[ME]: First line.\n' + '[INTERVIEWER]: Details.\n'.repeat(800) + '[ME]: Last line.';
+  const input = baseInput({
+    selection: { provider: 'openai', model: 'gpt-5.4' },
+    preserveMeetingTranscript: true,
+    meetingTranscript,
+    referenceContext: 'Reference text. '.repeat(12000),
+    maxContextChars: 24_000,
+  });
+  const prepared = prepareDirectAssistPrompt(input);
+  assert.ok(prepared.userPrompt.includes(meetingTranscript));
+  assert.ok(!prepared.shortenedFields.includes('meetingTranscript'));
+  assert.throws(() => prepareDirectAssistPrompt({ ...input, maxContextChars: 6_000 }), /full meeting transcript.*context limit/);
+});

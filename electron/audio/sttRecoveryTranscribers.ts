@@ -98,38 +98,10 @@ function createInstance(id: string, source: SttSource, cm: any, sm: any): Replay
             if (key) { const { RestSTT } = require('./RestSTT'); stt = new RestSTT(id, key, model, region, `${speaker}-recovery`); }
             break;
         }
-        case 'local-whisper': {
-            const modelId = localModelId(source, sm);
-            if (modelId && localModelOnDisk(modelId)) {
-                const { LocalWhisperSTT } = require('./LocalWhisperSTT');
-                const lws = new LocalWhisperSTT(modelId);
-                lws.setChannel?.(`${source}-recovery`);
-                stt = lws;
-            }
-            break;
-        }
     }
     if (!stt) return null;
     try { stt.setRecognitionLanguage?.(cm.getSttLanguage?.()); } catch { /* the provider's default language */ }
     return stt as ReplayableStt;
-}
-
-function localModelId(source: SttSource, sm: any): string | null {
-    const global = sm.get?.('localWhisperModel');
-    if (sm.get?.('localWhisperPerChannelEnabled')) {
-        const own = source === 'system' ? sm.get?.('localWhisperModelSystem') : sm.get?.('localWhisperModelMic');
-        if (own) return own;
-    }
-    return typeof global === 'string' && global ? global : null;
-}
-
-function localModelOnDisk(modelId: string): boolean {
-    try {
-        const mm = require('./whisper/modelManager');
-        return typeof mm.isModelCached === 'function' && mm.isModelCached(modelId) === true;
-    } catch {
-        return false;
-    }
 }
 
 export interface RecoveryContext {
@@ -143,16 +115,13 @@ export interface RecoveryContext {
 /** The plan for the current settings (exported for the main-process wiring test). */
 export function currentRecoveryPlan(source: SttSource, ctx: RecoveryContext): RecoveryPlanEntry[] {
     const { CredentialsManager } = require('../services/CredentialsManager');
-    const { SettingsManager } = require('../services/SettingsManager');
     const cm = CredentialsManager.getInstance();
-    const sm = SettingsManager.getInstance();
-    const modelId = localModelId(source, sm);
     return planRecoveryTranscribers({
         primaryProvider: cm.getSttProvider(),
         effectiveProvider: ctx.effectiveProvider,
         localOnly: ctx.localOnly,
         configuredCloud: CLOUD_KEYS.filter(([, key]) => !!key(cm)).map(([id]) => id),
-        localModelAvailable: !!modelId && localModelOnDisk(modelId),
+        localModelAvailable: false,
     });
 }
 
@@ -177,7 +146,7 @@ function languageCapableCandidates(source: SttSource, ids: string[]): string[] {
                 isSttModelProvider(id) && typeof model === 'string' ? isEnglishOnlySttModel(id, model) : false,
             localModelLanguageKeys: (id: string) => {
                 if (id !== 'local-whisper') return null;
-                const modelId = localModelId(source, sm);
+                const modelId = null;
                 if (!modelId) return null;
                 try {
                     const { getLocalModelLanguageSupport } = require('./whisper/modelLanguageSupport');

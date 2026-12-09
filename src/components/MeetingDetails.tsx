@@ -698,7 +698,7 @@ const USAGE_TIME_ROW = 'flex items-center h-6 mt-2 opacity-0 translate-y-1 [@med
 // this session — history is read-mostly, so re-viewing must be instant, never a
 // re-cascade.
 const UsageInteraction: React.FC<{
-    interaction: { timestamp: number; question?: string; answer?: string; images?: string[] };
+    interaction: { timestamp: number; question?: string; answer?: string; images?: string[]; missingScreenshotCount?: number };
     id: string;
     staggerDelay: number;
     /** Open preview `index` of `interaction.images` full size. */
@@ -728,8 +728,13 @@ const UsageInteraction: React.FC<{
     return (
         <div className="space-y-4">
             {/* User question — contained bubble, enters from the right, selectable */}
-            {(interaction.question || images.length > 0) && (
+            {(interaction.question || images.length > 0 || Boolean(interaction.missingScreenshotCount)) && (
                 <div className="group/q flex flex-col items-end">
+                    {Boolean(interaction.missingScreenshotCount) && (
+                        <p role="status" className="mb-1.5 text-sm text-text-secondary">
+                            {t('Some screenshots are missing from this chat.')} ({interaction.missingScreenshotCount})
+                        </p>
+                    )}
                     {/* The screenshots this answer used, above the question the way a
                         message shows its attachments. Click opens the saved image. */}
                     {images.length > 0 && (
@@ -1055,7 +1060,6 @@ interface Meeting {
         speakerSuggestions?: Array<{ id: string; name: string; certainty?: string; applied?: boolean }>;
         /** After a Resume: voices that came back under a new number, and who from the first part they may be (lib/speakerMerge.ts). */
         speakerMerges?: Array<{ id: string; candidates: string[] }>;
-        crossMeeting?: { stillOpen?: string[] };
         recipes?: Record<string, string>;
         /** Set when the user edited these notes by hand (Regenerate asks first). */
         userEditedAt?: number;
@@ -1098,6 +1102,7 @@ interface Meeting {
         items?: string[];
         /** Saved screenshots and previews from earlier app versions. */
         images?: string[];
+        missingScreenshotCount?: number;
     }>;
     summaryStatus?: MeetingSummaryStatus;
     /** What the user typed in the notes window during the meeting, exactly as typed. */
@@ -3498,27 +3503,6 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                                     />
                                 )}
 
-                                {/* 4. Cross-meeting recall — still-open carryover from prior meetings (Phase 13). */}
-                                {isV3Summary && meeting.detailedSummary?.crossMeeting?.stillOpen && meeting.detailedSummary.crossMeeting.stillOpen.length > 0 && (() => { const c = cardIn(); return (
-                                    <section
-                                        className={`mb-6 px-4 py-3.5 rounded-lg bg-white/[0.08]${c.className}`}
-                                        style={c.style}
-                                    >
-                                        <div className="flex items-center gap-2 mb-2.5">
-                                            <History className="w-3.5 h-3.5 text-text-tertiary shrink-0" strokeWidth={2} />
-                                            <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-text-tertiary">{t('From earlier meetings')}</p>
-                                        </div>
-                                        <ul className="space-y-2">
-                                            {meeting.detailedSummary.crossMeeting.stillOpen.map((line, i) => (
-                                                <li key={i} className="flex items-start gap-2.5 text-[12.5px] text-text-secondary leading-snug">
-                                                    <span className="mt-[7px] w-[3px] h-[3px] rounded-full bg-text-tertiary shrink-0" />
-                                                    <span>{line}</span>
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    </section>
-                                ); })()}
-
                                 {/* Summary on top — outcome-first, grounded. Then the mode's template sections below. */}
                                 {isV3Summary && v3Tldr.length > 0 && !templateHasSummary && (() => { const h = revealBlock(); return (
                                     <section className="mb-8">
@@ -4285,7 +4269,8 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                     keyPoints: meeting.detailedSummary?.keyPoints,
                     actionItems: meeting.detailedSummary?.actionItems,
                     transcript: meeting.transcript,
-                    history: meeting.postCallChat
+                    history: meeting.postCallChat,
+                    missingScreenshotCount: meeting.usage?.reduce((count, entry) => count + (entry.missingScreenshotCount ?? 0), 0),
                 }}
                 initialQuery={submittedQuery}
                 onNewQuery={(newQuery) => {

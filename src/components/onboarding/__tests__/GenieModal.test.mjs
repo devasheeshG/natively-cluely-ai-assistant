@@ -292,7 +292,6 @@ const POPUPS = {
   'components/SupportToaster.tsx': 'Support',
   'components/trial/FreeTrialModal.tsx': 'Trial ended',
   'components/NativelyQuotaBanner.tsx': 'Quota notice',
-  'components/HindsightStatusBanner.tsx': 'Long-term memory notice',
   // ProviderChangeNotice left the genie on 2026-09-25 by request: it slides in
   // from the window's right edge like a macOS notification banner instead
   // (pinned in EmbeddingDegradationSurfaced2026_08_14.test.mjs).
@@ -500,17 +499,10 @@ test('GenieModal: a notice has no dim, so the app stays usable around it', () =>
 test('the corner notices go through GenieModal as notices, and stay mounted so the close can play', () => {
   const quota = code('components/NativelyQuotaBanner.tsx');
   assert.ok(!/if \(!visible\) return null;/.test(quota), 'no early return before the genie');
-  const hind = code('components/HindsightStatusBanner.tsx');
-  const floating = hind.slice(hind.indexOf("if (variant === 'floating-card') {"));
-  assert.ok(hind.indexOf("if (variant === 'floating-card') {") < hind.indexOf("if (!status || status.state === 'ready' || dismissed) return null;"),
-    'the floating card is decided before the early returns');
-  assert.ok(floating.includes("cardProps={{ role: 'status', 'aria-live': 'polite', 'data-genie-view': view }}"), 'still announced politely');
   const app = code('App.tsx');
   assert.ok(/<ProviderChangeNotice\s+open=\{isDefault && \(!!incompatibleWarning \|\| !!reindexShown \|\| !!embeddingNotice\)\}\s+warning=\{incompatibleWarning\}\s+progress=\{reindexShown\}\s+degraded=\{embeddingNotice\}/.test(app),
     'warning, re-index and degraded search are one card');
-  for (const [src, where] of [[quota, 'quota'], [floating, 'hindsight']]) {
-    assert.ok(src.includes('modal={false}') && src.includes('placement="bottom-right"'), `${where}: a notice in the corner`);
-  }
+  assert.ok(quota.includes('modal={false}') && quota.includes('placement="bottom-right"'));
   assert.ok(!/<AnimatePresence>\s*\{(incompatibleWarning|reindexProgress) && isDefault/.test(app), 'no framer entrance left for either');
   // Re-index turns the warning into progress in place: the card does not close in between.
   assert.ok(app.includes('setReindexPending(incompatibleWarning?.count ?? 0);\n      setIncompatibleWarning(null);'));
@@ -526,7 +518,6 @@ test('pictures: a card whose content is new each time keeps none', () => {
   assert.ok(code('components/NativelyQuotaBanner.tsx').includes('keepPictures={false}'), 'quota readings');
   // A see-through (Liquid Glass) card keeps none either: a picture bakes in the
   // backdrop from when it was taken, so the next open would pour out a stale one.
-  assert.ok(code('components/HindsightStatusBanner.tsx').includes('keepPictures={false}'), 'long-term memory notice (glass)');
   assert.ok(code('components/onboarding/PlansToaster.tsx').includes('keepPictures={false}'), 'Natively Plans card (glass)');
   assert.ok(code('components/trial/FreeTrialModal.tsx').includes('keepPictures={false}'), 'trial usage');
 });
@@ -536,8 +527,6 @@ test('pictures: a card showing one of several things is keyed by which', () => {
   assert.ok(update.includes("const genieView = `${displayVersion}|${status}`;"));
   assert.ok(update.includes('openingView={genieView}') && update.includes("cardProps={{ 'data-genie-view': genieView }}"));
   assert.ok(update.includes("keepPictures={status === 'idle' || status === 'ready'}"), 'never of a download or an error');
-  const hind = code('components/HindsightStatusBanner.tsx');
-  assert.ok(hind.includes("const view = status ? `${status.state}|${hashOf(status.reason ?? '')}` : undefined;"), 'state, and the reason hashed');
 });
 
 test('pictures: a card that opens reset keeps only its untouched picture', () => {
@@ -980,7 +969,7 @@ test('corner slide: a bottom-right card slides whatever the genie setting says; 
   // The travel is measured on the wrap, which is never transformed.
   assert.ok(/const slideTravel = \(\) => \{\s*const wrap = wrapRef\.current;\s*return wrap \? window\.innerWidth - wrap\.getBoundingClientRect\(\)\.left : 0;\s*\};/.test(hook));
   // Which cards: the three that sit in the corner through GenieModal.
-  for (const f of ['components/NativelyQuotaBanner.tsx', 'components/HindsightStatusBanner.tsx', 'components/UpdateModal.tsx']) {
+  for (const f of ['components/NativelyQuotaBanner.tsx', 'components/UpdateModal.tsx']) {
     assert.ok(code(f).includes('placement="bottom-right"'), f);
   }
 });

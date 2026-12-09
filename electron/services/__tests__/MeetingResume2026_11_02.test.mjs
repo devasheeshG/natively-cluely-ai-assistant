@@ -452,12 +452,18 @@ describe('resuming a saved meeting (database)', () => {
             });
             for (const file of files) session.pushUsage({ type: 'screenshot', timestamp: Date.now(), imagePaths: [file] });
             session.logUsage('chat', `Open ${label}`, 'Here is the answer', files);
+            const archived = persistence.archivedScreenshotPath(files[0]);
+            assert.ok(archived);
+            fs.unlinkSync(files[0]);
+            assert.equal(fs.readFileSync(persistence.archivedScreenshotPath(files[0]), 'utf8'), `${label}:0`);
+            const [entry] = session.getFullUsage().filter(row => row.type === 'chat');
+            assert.equal(store.archive(id, 'unused', archived), entry.attachmentIds[0]);
             if (quit) {
                 assert.equal(persistence.flushLiveMeeting('quit'), true);
             } else {
                 await persistence.stopMeeting();
             }
-            for (const file of files) fs.unlinkSync(file);
+            for (const file of files.slice(1)) fs.unlinkSync(file);
             return id;
         };
         const first = await meeting('first', 31);

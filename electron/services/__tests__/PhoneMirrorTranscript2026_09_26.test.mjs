@@ -6,8 +6,7 @@
 // PhoneMirrorService.publishTranscript from that same display-only send, and
 // publishMeetingState from broadcastMeetingState. This pins the service side:
 //
-//   - interviewer segments reach phone sockets; the user's own mic does not
-//     (the overlay's rolling bar shows the interviewer only)
+//   - interviewer and microphone segments reach phone sockets
 //   - a phone that connects mid-meeting gets the finals so far + the live partial
 //   - a meeting START clears the transcript, a meeting END keeps it
 //   - the replay buffer stays bounded over a long meeting
@@ -173,6 +172,30 @@ describe('phone mirror live transcript', () => {
       phone.frames.findIndex((f) => f.type === 'history') < phone.frames.findIndex((f) => f.type === 'transcript-history'),
     );
     phone.ws.close();
+  });
+
+  test('overlapping interviewer and microphone partials survive reconnect and only their own final clears them', async () => {
+    svc.publishMeetingState(true);
+    svc.publishTranscript({ speaker: 'interviewer', text: 'Are you', final: false, timestamp: 10 });
+    svc.publishTranscript({ speaker: 'user', text: 'Yes, I', final: false, timestamp: 20 });
+    const first = await connectPhone();
+    assert.deepEqual(first.of('transcript-history')[0].partials.map(seg => [seg.speaker, seg.text]), [
+      ['interviewer', 'Are you'],
+      ['user', 'Yes, I'],
+    ]);
+    first.ws.close();
+
+    svc.publishTranscript({ speaker: 'interviewer', text: 'Are you ready?', final: true, timestamp: 30 });
+    const second = await connectPhone();
+    const replay = second.of('transcript-history')[0];
+    assert.deepEqual(replay.partials, [{ speaker: 'user', text: 'Yes, I', ts: 20 }]);
+    assert.deepEqual(replay.segments, [{ speaker: 'interviewer', text: 'Are you ready?', ts: 30 }]);
+    svc.publishTranscript({ speaker: 'user', text: 'Yes, I am.', final: true, timestamp: 40 });
+    const third = await connectPhone();
+    assert.deepEqual(third.of('transcript-history')[0].partials, []);
+    assert.deepEqual(third.of('transcript-history')[0].segments.map(seg => seg.speaker), ['interviewer', 'user']);
+    second.ws.close();
+    third.ws.close();
   });
 
   test('a final clears the replayed partial', async () => {

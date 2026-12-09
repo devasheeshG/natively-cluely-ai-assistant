@@ -13,7 +13,6 @@ const { TranscriptChunker } = await load('TranscriptChunker.js');
 const { MeetingSummaryStrategySelector } = await load('MeetingSummaryStrategySelector.js');
 const { MeetingModeDetector } = await load('MeetingModeDetector.js');
 const { SpeakerLabelService } = await load('SpeakerLabelService.js');
-const { CrossMeetingRecall, priorFromDetailedSummary } = await load('CrossMeetingRecall.js');
 const { FollowUpDraftGenerator, followUpTypeForMode } = await load('FollowUpDraftGenerator.js');
 const { generateStructured, extractJsonObject, NOTE_CALL_TIMEOUT_MS } = await load('generateStructured.js');
 const { MeetingSummarySchemaValidator } = await load('MeetingSummarySchemaValidator.js');
@@ -201,28 +200,6 @@ test('speaker labels: sanitize + merge', () => {
   const merged = svc.mergeLabels({ me: 'Evin' }, { speaker_1: 'John', me: '' });
   assert.equal(merged.speaker_1, 'John');
   assert.equal('me' in merged, false);
-});
-
-// ── Cross-meeting recall ─────────────────────────────────────────────────────
-
-test('cross-meeting recall surfaces carried open questions', () => {
-  const current = { openQuestions: [{ text: 'What retention period is acceptable for analytics?' }], risks: [] };
-  const priors = [{ id: 'm1', title: 'Last sync', date: '', openQuestions: ['What retention period is acceptable for analytics data?'], risks: [] }];
-  const r = new CrossMeetingRecall().compute(current, priors);
-  assert.equal(r.carriedOpenQuestions.length, 1);
-  assert.ok(r.stillOpen[0].includes('Last sync'));
-});
-
-test('cross-meeting recall is empty with no priors', () => {
-  const r = new CrossMeetingRecall().compute({ openQuestions: [{ text: 'x' }], risks: [] }, []);
-  assert.deepEqual(r.stillOpen, []);
-});
-
-test('priorFromDetailedSummary extracts questions/risks from V3 + legacy', () => {
-  const v3 = priorFromDetailedSummary({ id: 'a', title: 'A', date: '', detailedSummary: { openQuestions: [{ text: 'q1' }], risks: [{ text: 'r1' }] } });
-  assert.equal(v3.openQuestions[0], 'q1');
-  const none = priorFromDetailedSummary({ id: 'b', title: 'B', date: '', detailedSummary: {} });
-  assert.equal(none, null);
 });
 
 // ── generateStructured ladder (with a fake LLM helper) ───────────────────────

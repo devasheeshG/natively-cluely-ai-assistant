@@ -40,6 +40,8 @@ export class ChatAttachmentStore {
 
     archive(meetingId: string, partId: string, source: string): string {
         const canonical = fs.realpathSync.native(source);
+        const existingId = path.basename(canonical);
+        if (this.resolve(chatAttachmentOwner(meetingId), existingId) === canonical) return existingId;
         const relative = path.relative(fs.realpathSync.native(this.userData), canonical);
         const ext = path.extname(canonical).toLowerCase();
         const id = `${partId}-${createHash('sha256').update(canonical).digest('hex')}${ext}`;

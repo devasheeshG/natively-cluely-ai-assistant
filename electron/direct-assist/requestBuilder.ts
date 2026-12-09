@@ -504,7 +504,7 @@ export function buildDirectAssistRequest(input: DirectAssistRequestInput): Direc
     : Number.POSITIVE_INFINITY;
   const maxContextChars = Math.max(
     MIN_MAX_CONTEXT_CHARS,
-    Math.min(MAX_MAX_CONTEXT_CHARS, modelInputChars, providerMessageCap, Math.floor(requestedMax)),
+    Math.min(input.preserveMeetingTranscript ? Number.POSITIVE_INFINITY : MAX_MAX_CONTEXT_CHARS, modelInputChars, providerMessageCap, Math.floor(requestedMax)),
   );
 
   const skill = input.skill && typeof input.skill.instructions === 'string' && input.skill.instructions.trim()
@@ -534,6 +534,7 @@ export function buildDirectAssistRequest(input: DirectAssistRequestInput): Direc
     history: freezeHistory(input.history),
     transcript: typeof input.transcript === 'string' ? input.transcript : '',
     meetingTranscript: typeof input.meetingTranscript === 'string' ? input.meetingTranscript : '',
+    preserveMeetingTranscript: input.preserveMeetingTranscript === true,
     imagePaths: Object.freeze((Array.isArray(input.imagePaths) ? input.imagePaths : [])
       .filter((path): path is string => typeof path === 'string' && Boolean(path))),
     requestedLanguage,
@@ -897,7 +898,9 @@ export function prepareDirectAssistPrompt(input: DirectAssistRequestInput | Dire
     parts.referenceContext = initialReference
       ? initialReference.text
       : truncateToFit(request.referenceContext, referenceShare);
-    parts.meetingTranscript = tailTranscriptToFit(request.meetingTranscript, meetingShare);
+    parts.meetingTranscript = request.preserveMeetingTranscript
+      ? request.meetingTranscript
+      : tailTranscriptToFit(request.meetingTranscript, meetingShare);
     // ALWAYS measured against the rendered prompt, never against the raw share.
     // Returning early when both fields fit by raw character count skipped the
     // one case escaping actually bites: content that fits unescaped and does
@@ -1019,6 +1022,7 @@ export function prepareDirectAssistPrompt(input: DirectAssistRequestInput | Dire
 
   for (const field of dropOrder) {
     if (userPrompt.length <= request.maxContextChars) break;
+    if (field === 'meetingTranscript' && request.preserveMeetingTranscript) continue;
     if (field === 'history') {
       while (userPrompt.length > request.maxContextChars && parts.history.length) {
         parts.history.shift();
@@ -1047,7 +1051,9 @@ export function prepareDirectAssistPrompt(input: DirectAssistRequestInput | Dire
   if (userPrompt.length > request.maxContextChars) {
     throw new DirectAssistError(
       'CONTEXT_TOO_LARGE',
-      'The current request and required instructions exceed the selected context limit.',
+      request.preserveMeetingTranscript && request.meetingTranscript
+        ? 'The full meeting transcript and current question exceed this model’s context limit. Choose a model with a larger context window.'
+        : 'The current request and required instructions exceed the selected context limit.',
     );
   }
 

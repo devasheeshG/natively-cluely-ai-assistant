@@ -19,7 +19,7 @@ import {
 // The learn-more hover (.t-learn) the Go buttons use, shared with Plans and About.
 import './HowItWorksRefund.css';
 import {
-    HelpClip, HelpCommand, HelpDefinitions, HelpFigure, HelpGroupLabel, HelpGuideRow, HelpGuideSearch, HelpKeys, HelpLegend,
+    HelpClip, HelpDefinitions, HelpFigure, HelpGroupLabel, HelpGuideRow, HelpGuideSearch, HelpKeys, HelpLegend,
     HelpLink, HelpPath, HelpSetupMeter, HelpSteps, HelpSubhead, matchesHelpQuery, type HelpMeterStep,
 } from './help/HelpParts';
 import { AnswerFlowFigure, NativelyGlyph, OverlayAnatomyFigure, PermissionsFigure } from './help/HelpGraphics';
@@ -65,9 +65,7 @@ import { openDemoVideo } from '../../lib/demoVideo';
 // ids, counts, durations or prices.
 
 const CHROME_WEB_STORE_URL = 'https://chromewebstore.google.com/detail/lmhgnkbjnelmciecjkleaomjpejcgaln?utm_source=item-share-cb';
-const OLLAMA_DOWNLOAD_URL = 'https://ollama.com/download';
 // The model AI Providers' own Ollama empty state suggests (AIProvidersSettings).
-const OLLAMA_STARTER_COMMAND = 'ollama pull qwen2.5:3b';
 
 // Rows separate by rhythm, not rules — General's container, verbatim (see About).
 const ROW_GROUP = 'rounded-xl border bg-transparent border-transparent';
@@ -440,7 +438,6 @@ const HelpPane: React.FC<{
                     <HelpDefinitions
                         items={[
                             { term: 'Natively API', detail: 'Nothing to paste. It appears once your Natively key is saved.' },
-                            { term: 'Local Models', detail: 'Runs on this computer after a one-time download. Parakeet v2 is English only; v3 is multilingual.' },
                             { term: 'Google Cloud', detail: 'A service-account JSON file, chosen with Select File.' },
                             { term: 'Azure Speech', detail: 'An API key and its Region, such as eastus.' },
                             { term: 'Everything else', detail: "An API key from the provider's console." },
@@ -490,17 +487,6 @@ const HelpPane: React.FC<{
                             { term: 'Fast Response Mode', detail: "Text answers from the Background Model instead of the Active Model. On Auto, whichever connected model this computer has measured fastest. AI Providers says when it can't apply." },
                             { term: 'Direct Assist', detail: 'Sends what you type, say or capture straight to the model, unprocessed. In beta.' },
                             { term: 'Custom Providers', detail: <>A cURL command, with <code className="font-mono text-text-primary">{'{{TEXT}}'}</code> where the question goes.</> },
-                        ]}
-                    />
-                    <HelpSubhead>Run a model on this computer</HelpSubhead>
-                    <HelpSteps
-                        steps={[
-                            <>Install Ollama from <HelpLink href={OLLAMA_DOWNLOAD_URL}>ollama.com</HelpLink>.</>,
-                            <div className="space-y-2">
-                                <div>In {facts.terminal}, download a model that can chat:</div>
-                                <HelpCommand command={OLLAMA_STARTER_COMMAND} />
-                            </div>,
-                            <>Open <HelpPath parts={['AI Providers', 'Local & Gateways']} />. Natively finds Ollama by itself.</>,
                         ]}
                     />
                 </>

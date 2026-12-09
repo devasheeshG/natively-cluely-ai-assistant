@@ -140,36 +140,6 @@ export interface AppSettings {
     // xhigh on gpt-5.3-codex is silently downgraded). 'none' means "don't pass
     // -c model_reasoning_effort at all" — distinct from omitting the setting.
     codexCliModelReasoningEffort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh';
-    // Hindsight long-term memory server (optional, user-provisioned sidecar — Cloud OR
-    // local). baseUrl empty by default → feature off. Env (HINDSIGHT_BASE_URL) overrides
-    // these for dev. apiKey only for Hindsight Cloud. autoStart/serverCommand reserved for
-    // the deferred auto-spawn follow-up (auto-start-when-installed, like Ollama).
-    hindsightBaseUrl?: string;
-    hindsightApiKey?: string;
-    hindsightAutoStart?: boolean;
-    hindsightServerCommand?: string;
-    hindsightLlmProvider?: string;
-    // Explicit opt-out sentinel for "I do not want Hindsight at all". Distinct from
-    // "hindsightBaseUrl is empty" — that condition means "user hasn't configured yet"
-    // (synthetic default applies). `true` here means "user has actively disabled Hindsight"
-    // and getHindsightConfig() must return null. Set via the `hindsight:disable` IPC; the
-    // renderer offers a "Don't use Hindsight" link in the setup card.
-    hindsightExplicitlyDisabled?: boolean;
-    // Persisted override for the `hindsightMemory` intelligence flag (see
-    // electron/intelligence/intelligenceFlags.ts). HindsightManager.start() flips this ON
-    // when the user has a baseUrl configured + autoStart on, so the `memoryFlagOn()` gate
-    // inside start() doesn't early-return on the flag's default-OFF registry value. The
-    // flag's setting key in the registry is `hindsightMemoryEnabled` — keep them aligned.
-    hindsightMemoryEnabled?: boolean;
-    // True when the user has explicitly set the hindsightMemory flag to a non-default
-    // value. Distinguishes "default OFF, user hasn't touched it" from "user explicitly
-    // set OFF" — without this, the auto-flip on every Settings save would silently
-    // re-enable a flag the user intentionally disabled. Written by `setIntelligenceFlag`
-    // whenever value !== registry default. NAME MUST MATCH the runtime key: the registry
-    // setting is `hindsightMemoryEnabled`, so the explicit sibling is
-    // `<setting>Explicit` = `hindsightMemoryEnabledExplicit` (read by
-    // HindsightManager.hindsightMemoryExplicitlyOff()).
-    hindsightMemoryEnabledExplicit?: boolean;
     knowledgeMode?: boolean;
     phoneMirrorEnabled?: boolean;
     phoneMirrorExposeOnLan?: boolean;
@@ -513,6 +483,7 @@ export class SettingsManager {
     // Use this instead of get('screenUnderstandingMode') from callers so the default applies consistently.
     public getScreenUnderstandingMode(): ScreenUnderstandingMode {
         const stored = this.settings.screenUnderstandingMode;
+        if (stored === 'private_vision') return 'vision_only';
         if (stored && (VALID_SCREEN_UNDERSTANDING_MODES as readonly string[]).includes(stored)) {
             return stored;
         }
@@ -547,7 +518,7 @@ export class SettingsManager {
      * @returns false when the write was refused.
      */
     public setScreenUnderstandingMode(mode: ScreenUnderstandingMode): boolean {
-        if (!(VALID_SCREEN_UNDERSTANDING_MODES as readonly string[]).includes(mode)) {
+        if (mode === 'private_vision' || !(VALID_SCREEN_UNDERSTANDING_MODES as readonly string[]).includes(mode)) {
             throw new Error(`[SettingsManager] Invalid screenUnderstandingMode: ${mode}`);
         }
         return this.set('screenUnderstandingMode', mode);
@@ -724,6 +695,12 @@ export class SettingsManager {
     private migrateLegacySettings(): void {
         const raw = this.settings.screenUnderstandingMode as unknown as string | undefined;
         if (!raw) return;
+        if (raw === 'private_vision') {
+            // Preserve the existing choice to keep screenshots off cloud providers.
+            this.set('providerDataScopes', { ...this.settings.providerDataScopes, screenshots: false });
+            this.set('screenUnderstandingMode', 'vision_only');
+            return;
+        }
         if ((VALID_SCREEN_UNDERSTANDING_MODES as readonly string[]).includes(raw)) return;
         const migrated = LEGACY_SCREEN_MODE_MIGRATION[raw];
         if (migrated) {

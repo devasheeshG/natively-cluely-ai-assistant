@@ -2956,8 +2956,12 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         // Mirrors the overlay's rolling bar: a partial replaces the line in
         // progress; a final commits it (the final's punctuated text wins).
         var txFinals = [];           // { text, ts, el }
-        var txLive = null;           // { text, ts }
-        var txLiveEl = null;
+        var txPartials = {};         // speaker -> unfinished segment
+        var txPartialRows = [];
+
+        function currentPartials() {
+          return Object.values(txPartials).sort(function (a, b) { return a.ts - b.ts; });
+        }
         var meetingActive = false;
         // The last meeting ended and none has started since: the page says so
         // (the summary is on the desktop) rather than looking idle or live.
@@ -2978,19 +2982,19 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         function onTranscript(ev) {
           var text = String(ev.text || '').trim();
           if (!text) return;
+          if (ev.speaker !== 'user' && ev.speaker !== 'interviewer') return;
           var speaker = ev.speaker === 'user' ? 'Me' : 'Interviewer';
           var ts = typeof ev.ts === 'number' ? ev.ts : Date.now();
           markSpeaking();
           if (!ev.final) {
-            txLive = { text: text, ts: ts, speaker: speaker };
+            txPartials[ev.speaker] = { text: text, ts: ts, speaker: speaker };
           } else {
             var last = txFinals[txFinals.length - 1];
             var norm = txNorm(text);
             // A final can arrive twice (provider re-sends); keep one.
-            if (!(last && last.speaker === speaker && norm && txNorm(last.text) === norm)) txFinals.push({ text: text, ts: ts, speaker: speaker });
+            if (!(last && last.speaker === speaker && Math.abs(last.ts - ts) <= 1000 && norm && txNorm(last.text) === norm)) txFinals.push({ text: text, ts: ts, speaker: speaker });
             if (txFinals.length > 240) txFinals.splice(0, txFinals.length - 200);
-            // One speaker: a final ends the utterance in progress.
-            txLive = null;
+            delete txPartials[ev.speaker];
           }
           renderTranscript();
         }
@@ -2999,7 +3003,11 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             return { text: String(s.text || ''), ts: s.ts, speaker: s.speaker === 'user' ? 'Me' : 'Interviewer' };
           }
           txFinals = (ev.segments || []).map(replay);
-          txLive = ev.partial ? replay(ev.partial) : null;
+          txPartials = {};
+          var partials = Array.isArray(ev.partials) ? ev.partials : (ev.partial ? [ev.partial] : []);
+          partials.forEach(function (seg) {
+            if (seg.speaker === 'user' || seg.speaker === 'interviewer') txPartials[seg.speaker] = replay(seg);
+          });
           meetingActive = !!ev.meetingActive;
           meetingEnded = !meetingActive && !!ev.meetingEnded;
           rebuildTranscript();
@@ -3014,7 +3022,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
             // that says so; the meeting's summary is on the desktop.
             meetingEnded = !meetingActive;
             txFinals = [];
-            txLive = null;
+            txPartials = {};
             rebuildTranscript();
             startNewSession(meetingActive ? 'New meeting' : '');
           } else {
@@ -3046,7 +3054,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         }
         function paintTranscriptState() {
           var speaking = app.dataset.speaking === 'true';
-          var has = txFinals.length > 0 || !!txLive;
+          var has = txFinals.length > 0 || currentPartials().length > 0;
           var state;
           if (meetingActive) state = speaking ? 'Speaking' : 'Listening';
           else state = meetingEnded ? 'Meeting ended' : 'No meeting';
@@ -3056,10 +3064,10 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           txEmpty.hidden = has;
           if (!has) {
             txEmpty.textContent = meetingActive
-              ? 'Listening for the other side of the call…'
+              ? 'Listening for you and the interviewer…'
               : meetingEnded
                 ? 'The meeting has ended. Its summary is in Natively on your desktop.'
-                : 'No meeting is running. The interviewer’s words appear here once one starts on your desktop.';
+                : 'No meeting is running. Your words and the interviewer’s appear here once a meeting starts on your desktop.';
           }
           renderTicker();
         }
@@ -3075,9 +3083,9 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
           if (lastSeg !== tickerLast || txFinals.length !== tickerCount) {
             tickerLast = lastSeg;
             tickerCount = txFinals.length;
-            tkFinal.textContent = tail.map(function (seg) { return seg.text; }).join(TICKER_SEP);
+            tkFinal.textContent = tail.map(function (seg) { return seg.speaker + ': ' + seg.text; }).join(TICKER_SEP);
           }
-          var liveText = txLive ? txLive.text : '';
+          var liveText = currentPartials().map(function (seg) { return seg.speaker + ': ' + seg.text; }).join(TICKER_SEP);
           tkLive.textContent = liveText ? (tail.length ? TICKER_SEP : '') + liveText : '';
           var has = tail.length > 0 || !!liveText;
           tkEmpty.hidden = has;
@@ -3104,34 +3112,33 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         }
         function rebuildTranscript() {
           txLines.textContent = '';
-          txLiveEl = null;
+          txPartialRows = [];
           txFinals.forEach(function (seg) { seg.el = lineEl(seg); txLines.append(seg.el); });
           renderTranscript(true);
         }
         function renderTranscript(skipNew) {
           if (!skipNew) {
             txFinals.forEach(function (seg) {
-              if (!seg.el) { seg.el = lineEl(seg); txLines.insertBefore(seg.el, txLiveEl); }
+              if (!seg.el) { seg.el = lineEl(seg); txLines.insertBefore(seg.el, txPartialRows[0] || null); }
             });
             // Lines dropped from the front of the buffer.
-            while (txLines.firstChild && txLines.firstChild !== txLiveEl && !txFinals.some(function (s) { return s.el === txLines.firstChild; })) {
+            while (txLines.firstChild && !txPartialRows.includes(txLines.firstChild) && !txFinals.some(function (s) { return s.el === txLines.firstChild; })) {
               txLines.firstChild.remove();
             }
           }
           var recent = txLines.querySelector('.tl.is-recent');
           if (recent) recent.classList.remove('is-recent');
           var lastFinal = txFinals[txFinals.length - 1];
-          if (lastFinal && lastFinal.el && !txLive) lastFinal.el.classList.add('is-recent');
-          if (txLive) {
-            if (!txLiveEl) {
-              txLiveEl = el('p', 'tl is-live');
-              txLines.append(txLiveEl);
+          var partials = currentPartials();
+          if (lastFinal && lastFinal.el && !partials.length) lastFinal.el.classList.add('is-recent');
+          partials.forEach(function (seg, index) {
+            if (!txPartialRows[index]) {
+              txPartialRows[index] = el('p', 'tl is-live');
+              txLines.append(txPartialRows[index]);
             }
-            txLiveEl.textContent = txLive.speaker + ': ' + txLive.text;
-          } else if (txLiveEl) {
-            txLiveEl.remove();
-            txLiveEl = null;
-          }
+            txPartialRows[index].textContent = seg.speaker + ': ' + seg.text;
+          });
+          while (txPartialRows.length > partials.length) txPartialRows.pop().remove();
           paintTranscriptState();
           if (tx.dataset.open !== 'true' && !isSplit()) txBody.scrollTop = txBody.scrollHeight;
           else if (txPinned) txBody.scrollTop = txBody.scrollHeight;
@@ -3679,7 +3686,7 @@ export const PHONE_MIRROR_HTML = `<!doctype html>
         }
         function copyTranscript() {
           var lines = txFinals.map(function (s) { return s.speaker + ': ' + s.text; });
-          if (txLive) lines.push(txLive.speaker + ': ' + txLive.text);
+          currentPartials().forEach(function (seg) { lines.push(seg.speaker + ': ' + seg.text); });
           if (!lines.length) { showToast('No transcript yet', true); return; }
           copyText(lines.join(NL)).then(function (ok) { showToast(ok ? 'Transcript copied' : 'Copy blocked by the browser', !ok); });
         }

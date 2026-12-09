@@ -145,6 +145,7 @@ export interface DirectAssistRequestInput {
    * the current turn's spoken text.
    */
   readonly meetingTranscript?: string;
+  readonly preserveMeetingTranscript?: boolean;
   readonly imagePaths?: readonly string[];
   /** Explicit value is a fallback; a language stated in currentRequest wins. */
   readonly requestedLanguage?: string;
@@ -172,6 +173,7 @@ export interface DirectAssistRequest {
   readonly history: readonly DirectAssistNormalizedHistoryTurn[];
   readonly transcript: string;
   readonly meetingTranscript: string;
+  readonly preserveMeetingTranscript: boolean;
   readonly imagePaths: readonly string[];
   readonly requestedLanguage: string | null;
   readonly requestedFormat: string | null;

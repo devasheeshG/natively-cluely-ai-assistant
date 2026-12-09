@@ -76,6 +76,7 @@ export type StreamEvent =
       type: 'transcript-history';
       segments: PhoneTranscriptSegment[];
       partial: PhoneTranscriptSegment | null;
+      partials: PhoneTranscriptSegment[];
       meetingActive: boolean;
       /** The last meeting ended and no new one has started (the phone says so). */
       meetingEnded: boolean;
@@ -273,7 +274,7 @@ export class PhoneMirrorService {
   private liveStreams = new Map<string, { content: string; label?: string; dirty: boolean }>();
   private restoredImageOwner: string | null = null;
   private transcriptFinals: PhoneTranscriptSegment[] = [];
-  private transcriptPartial: PhoneTranscriptSegment | null = null;
+  private readonly transcriptPartials = new Map<string, PhoneTranscriptSegment>();
   private meetingActive = false;
   private meetingEnded = false;
   // The overlay's attached-screenshot tray, mirrored (see setAttachments), and
@@ -668,9 +669,9 @@ export class PhoneMirrorService {
     if (payload.final) {
       this.transcriptFinals.push(segment);
       this.trimTranscript();
-      if (this.transcriptPartial?.speaker === segment.speaker) this.transcriptPartial = null;
+      this.transcriptPartials.delete(segment.speaker);
     } else {
-      this.transcriptPartial = segment;
+      this.transcriptPartials.set(segment.speaker, segment);
     }
     this.broadcast({ type: 'transcript', speaker: segment.speaker, text, final: !!payload.final, ts: segment.ts });
   }
@@ -691,7 +692,7 @@ export class PhoneMirrorService {
       // The last meeting's answers and transcript must not greet a phone that
       // connects (or is already open) now.
       this.transcriptFinals = [];
-      this.transcriptPartial = null;
+      this.transcriptPartials.clear();
       this.history = [];
       this.restoredImageOwner = null;
       this.shots.clear();
@@ -752,13 +753,19 @@ export class PhoneMirrorService {
       });
     }
     this.trimTranscript();
-    this.broadcast({
+    this.broadcast(this.transcriptReplay());
+  }
+
+  private transcriptReplay(): Extract<StreamEvent, { type: 'transcript-history' }> {
+    const partials = [...this.transcriptPartials.values()].sort((a, b) => a.ts - b.ts);
+    return {
       type: 'transcript-history',
       segments: this.transcriptFinals,
-      partial: this.transcriptPartial,
+      partial: partials.at(-1) ?? null,
+      partials,
       meetingActive: this.meetingActive,
       meetingEnded: this.meetingEnded,
-    });
+    };
   }
 
   /**
@@ -2178,15 +2185,7 @@ export class PhoneMirrorService {
       }
       // Extension sockets also land here before their `hello`; broadcast() never
       // sends them phone events, and this frame is ignored by the extension.
-      ws.send(
-        JSON.stringify({
-          type: 'transcript-history',
-          segments: this.transcriptFinals,
-          partial: this.transcriptPartial,
-          meetingActive: this.meetingActive,
-          meetingEnded: this.meetingEnded,
-        }),
-      );
+      ws.send(JSON.stringify(this.transcriptReplay()));
       // Always sent, so a phone coming back never keeps a tray the desktop has since cleared.
       ws.send(JSON.stringify({ type: 'attachments', items: this.attachments }));
       // Likewise, so a phone that reconnects never keeps reading Stop.

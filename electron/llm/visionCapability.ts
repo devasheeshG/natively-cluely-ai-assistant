@@ -268,7 +268,7 @@ export function customProviderIsLocal(
   provider: { curlCommand?: string; localOnly?: boolean } | null | undefined,
 ): boolean {
   if (!provider) return false;
-  if (typeof provider.localOnly === 'boolean') return provider.localOnly;
+  if (provider.localOnly === true) return true;
   const url = requestUrl(provider.curlCommand || '');
   if (!url) return false;
   try {

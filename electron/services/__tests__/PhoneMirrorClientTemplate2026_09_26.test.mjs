@@ -99,3 +99,30 @@ describe('phone mirror page template', () => {
     assert.equal(inCss[1].trim(), inJs[1].trim());
   });
 });
+
+test('the browser keeps separate interim lines and labels both final speakers during live and replay', () => {
+  const start = script.indexOf('var txFinals =');
+  const end = script.indexOf('function onMeeting(ev)', start);
+  assert.ok(start >= 0 && end > start);
+  const model = vm.runInNewContext(script.slice(start, end) + `
+    ({ onTranscript, onTranscriptHistory,
+      snapshot: () => JSON.stringify({ finals: txFinals, partials: currentPartials() }) })
+  `, { markSpeaking() {}, renderTranscript() {}, rebuildTranscript() {}, paintEmptyCopy() {} });
+  const snapshot = () => JSON.parse(model.snapshot());
+  model.onTranscript({ speaker: 'user', text: 'I think', ts: 10, final: false });
+  model.onTranscript({ speaker: 'interviewer', text: 'Go ahead', ts: 11, final: false });
+  assert.deepEqual(snapshot().partials.map(x => x.speaker), ['Me', 'Interviewer']);
+  model.onTranscript({ speaker: 'interviewer', text: 'Go ahead.', ts: 12, final: true });
+  assert.deepEqual(snapshot().partials.map(x => x.speaker), ['Me']);
+  model.onTranscript({ speaker: 'user', text: 'I think so.', ts: 13, final: true });
+  assert.deepEqual(snapshot().finals.map(x => x.speaker), ['Interviewer', 'Me']);
+  assert.deepEqual(snapshot().partials, []);
+
+  model.onTranscriptHistory({
+    segments: [{ speaker: 'user', text: 'My earlier reply.', ts: 1 }],
+    partials: [{ speaker: 'interviewer', text: 'Next', ts: 20 }, { speaker: 'user', text: 'Sure', ts: 21 }],
+    meetingActive: true,
+  });
+  assert.deepEqual(snapshot().finals.map(x => x.speaker), ['Me']);
+  assert.deepEqual(snapshot().partials.map(x => x.speaker), ['Interviewer', 'Me']);
+});

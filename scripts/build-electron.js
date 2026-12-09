@@ -104,7 +104,6 @@ const buildOptions = {
     'better-sqlite3',
     'keytar',
     'sqlite-vec',
-    '@vectorize-io/hindsight-client',
     // onnxruntime-node ships a compiled `.node` binary. Every other ONNX
     // consumer in this codebase (Whisper, LocalReranker, LocalEmbeddingProvider,
     // LocalEmbeddingProvider) only reaches it indirectly through @huggingface/transformers'

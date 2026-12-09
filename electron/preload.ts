@@ -656,7 +656,6 @@ interface ElectronAPI {
   >;
   getMeetingDetails: (id: string) => Promise<any>;
   searchGlobalMeetings: (query: string, filters?: any) => Promise<{ enabled: boolean; results: any[] }>;
-  searchMemories: (query: string) => Promise<{ enabled: boolean; results: Array<{ text: string; meetingId?: string; meetingTitle?: string; date?: string }> }>;
   searchInMeeting: (query: string) => Promise<{ enabled: boolean; results: any[] }>;
   generateLectureNotes: (opts?: { title?: string; course?: string }) => Promise<{ enabled: boolean; notes: any }>;
   generateDiagram: (text?: string) => Promise<{ enabled: boolean; diagram: any }>;
@@ -726,9 +725,6 @@ interface ElectronAPI {
   openContextDebugFolder: () => Promise<{ ok: boolean; error?: string }>;
   clearContextDebugLogs: () => Promise<{ ok: boolean; removed?: number; error?: string }>;
   exportContextDebugSession: () => Promise<{ ok: boolean; path?: string; error?: string }>;
-  getHindsightConfig: () => Promise<{ baseUrl: string; hasApiKey: boolean; autoStart: boolean; serverCommand: string; llmProvider: string; available: boolean; mode: 'local' | 'cloud'; synthetic: boolean; explicitlyDisabled: boolean; authFailed: boolean }>;
-  setHindsightConfig: (cfg: { baseUrl?: string; apiKey?: string; autoStart?: boolean; serverCommand?: string; llmProvider?: string }) => Promise<{ success: boolean; healthy?: boolean; error?: string }>;
-  testHindsightConnection: () => Promise<{ healthy: boolean; error?: string }>;
   updateMeetingTitle: (id: string, title: string) => Promise<boolean>;
   updateMeetingSummary: (
     id: string,
@@ -2246,37 +2242,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('credentials-changed', subscription);
     };
   },
-  // Hindsight: the app-managed companion server inherited the OLD AI-provider env at
-  // spawn and won't pick up new keys until restart. HindsightManager.notifyHindsightOfKeyChange
-  // broadcasts this event after every AI key save; the Intelligence Settings panel surfaces
-  // a small inline nudge so the user knows what to do.
-  onHindsightRestartNeeded: (callback: (data: { provider: string }) => void) => {
-    const subscription = (_: any, data: any) => callback(data);
-    ipcRenderer.on('hindsight-restart-needed', subscription);
-    return () => {
-      ipcRenderer.removeListener('hindsight-restart-needed', subscription);
-    };
-  },
-  // Hindsight: lifecycle state broadcasts from the main process. `state` is one of
-  // 'spawning' | 'ready' | 'unreachable' | 'spawn-failed'. The persistent top-of-overlay
-  // banner subscribes once and surfaces a "View log" affordance on failure states.
-  onHindsightStatus: (callback: (data: { state: string; reason?: string; logPath?: string; at?: number }) => void) => {
-    const subscription = (_: any, data: any) => callback(data);
-    ipcRenderer.on('hindsight-status', subscription);
-    return () => {
-      ipcRenderer.removeListener('hindsight-status', subscription);
-    };
-  },
-  // Hindsight: the last lifecycle status broadcast (null before the first), for a
-  // window that subscribes after it went out.
-  getHindsightStatus: () => ipcRenderer.invoke('hindsight:get-status'),
-  // Hindsight: open the server's log file in the OS default viewer. Restricted to the
-  // Hindsight log path (under app userData); renderer cannot pass arbitrary paths.
-  openHindsightLog: () => ipcRenderer.invoke('open-hindsight-log'),
-  // User-initiated Hindsight opt-out. Sets the explicit-disable sentinel so the synthetic
-  // default can't silently re-enable Hindsight on next launch. Idempotent.
-  disableHindsight: () => ipcRenderer.invoke('hindsight:disable'),
-
   // Native Audio Service Events
   onNativeAudioTranscript: (
     callback: (transcript: { speaker: string; text: string; final: boolean }) => void,
@@ -2492,7 +2457,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getRecentMeetings: () => ipcRenderer.invoke('get-recent-meetings'),
   getMeetingDetails: (id: string) => ipcRenderer.invoke('get-meeting-details', id),
   searchGlobalMeetings: (query: string, filters?: any) => ipcRenderer.invoke('search:global-meetings', { query, filters }),
-  searchMemories: (query: string) => ipcRenderer.invoke('search:memories', query),
   searchInMeeting: (query: string) => ipcRenderer.invoke('search:in-meeting', { query }),
   generateLectureNotes: (opts?: { title?: string; course?: string }) => ipcRenderer.invoke('lecture:generate-notes', opts),
   generateDiagram: (text?: string) => ipcRenderer.invoke('diagram:generate', { text }),
@@ -2658,9 +2622,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openContextDebugFolder: () => ipcRenderer.invoke('context-debug:open-folder'),
   clearContextDebugLogs: () => ipcRenderer.invoke('context-debug:clear'),
   exportContextDebugSession: () => ipcRenderer.invoke('context-debug:export'),
-  getHindsightConfig: () => ipcRenderer.invoke('hindsight-config:get'),
-  setHindsightConfig: (cfg: { baseUrl?: string; apiKey?: string; autoStart?: boolean; serverCommand?: string; llmProvider?: string; enableMemory?: boolean }) => ipcRenderer.invoke('hindsight-config:set', cfg),
-  testHindsightConnection: () => ipcRenderer.invoke('hindsight-config:test'),
   updateMeetingTitle: (id: string, title: string) =>
     ipcRenderer.invoke('update-meeting-title', { id, title }),
   updateMeetingSummary: (id: string, updates: any) =>

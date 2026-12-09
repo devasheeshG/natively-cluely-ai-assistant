@@ -119,12 +119,11 @@ export function buildVisionProviders(
   }
 
   // Local providers — always allowed, including in private_vision.
-  providers.push(ollama(credentials, inputs));
   providers.push(codex(credentials, inputs));
   providers.push(custom(credentials, inputs));
   providers.push(curl(credentials, inputs));
 
-  return (providers.filter(p => p !== null) as VisionProviderConfig[]).map(withUserOverride);
+  return providers.filter((p): p is VisionProviderConfig => p !== null && !p.isLocal).map(withUserOverride);
 }
 
 // ─── Provider builders ────────────────────────────────────────────────────

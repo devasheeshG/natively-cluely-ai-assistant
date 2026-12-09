@@ -27,7 +27,7 @@ const preload = fs.readFileSync(path.join(ROOT, 'electron/preload.ts'), 'utf8');
 
 let userData;
 let sent = [];
-let CardLedger, settleReviewCard, ReviewService, HindsightManager;
+let CardLedger, settleReviewCard, ReviewService;
 
 before(() => {
   userData = fs.mkdtempSync(path.join(os.tmpdir(), 'banner-fixes-'));
@@ -52,7 +52,6 @@ before(() => {
   ({ CardLedger } = require(path.join(ROOT, 'dist-electron/electron/services/cards/CardLedger.js')));
   ({ settleReviewCard } = require(path.join(ROOT, 'dist-electron/electron/services/cards/mainLegacy.js')));
   ({ ReviewService } = require(path.join(ROOT, 'dist-electron/electron/services/ReviewService.js')));
-  ({ HindsightManager } = require(path.join(ROOT, 'dist-electron/electron/services/HindsightManager.js')));
 });
 
 describe('L8: a review left from About retires the review card now', () => {
@@ -75,43 +74,5 @@ describe('L8: a review left from About retires the review card now', () => {
     assert.match(helper, /settleReviewCard\(CardLedger\.getInstance\(\)/);
     assert.match(helper, /win\.webContents\.send\('cards:changed', ledger\)/);
     assert.match(helper, /catch \(e: any\)/, 'a ledger failure never fails the submit');
-  });
-});
-
-describe('L6: the last Hindsight status is kept for a late window', () => {
-  test('broadcastStatus keeps what it sent', () => {
-    const hm = HindsightManager.getInstance();
-    sent = [];
-    hm.broadcastStatus('spawn-failed', 'server exited with code 1');
-    const last = hm.getLastStatus();
-    assert.equal(last.state, 'spawn-failed');
-    assert.equal(last.reason, 'server exited with code 1');
-    assert.deepEqual(sent.at(-1), { channel: 'hindsight-status', payload: last });
-    hm.noteStatus({ state: 'ready', reason: 'disabled by user', at: 1 });
-    assert.equal(hm.getLastStatus().state, 'ready');
-  });
-
-  test('hindsight:get-status is registered and bridged', () => {
-    assert.match(sliceSafeHandleBlock(ipc, 'hindsight:get-status'), /getLastStatus\(\)/);
-    assert.match(preload, /ipcRenderer\.invoke\('hindsight:get-status'\)/);
-  });
-});
-
-describe('L2: the permissions card record lives in main', () => {
-  test('permissions-card:get reads the stored record through the policy', () => {
-    const block = sliceSafeHandleBlock(ipc, 'permissions-card:get');
-    assert.match(block, /normalizePermissionsCardRecord\(SettingsManager\.getInstance\(\)\.get\('permissionsCard'\)\)/);
-  });
-
-  test('permissions-card:record accepts only its two events and reports a refused write', () => {
-    const block = sliceSafeHandleBlock(ipc, 'permissions-card:record');
-    assert.match(block, /if \(event !== 'dismissed' && event !== 'granted'\) return \{ success: false, error: 'invalid_event' \};/);
-    assert.match(block, /applyPermissionsCardEvent\(sm\.get\('permissionsCard'\), event, Date\.now\(\)\)/);
-    assert.match(block, /if \(!sm\.set\('permissionsCard', record\)\) return \{ success: false, error: 'settings_store_degraded' \};/);
-  });
-
-  test('both are bridged in preload', () => {
-    assert.match(preload, /permissionsCardGet: \(\) => ipcRenderer\.invoke\('permissions-card:get'\)/);
-    assert.match(preload, /permissionsCardRecord: \(event: 'dismissed' \| 'granted'\) => ipcRenderer\.invoke\('permissions-card:record', event\)/);
   });
 });

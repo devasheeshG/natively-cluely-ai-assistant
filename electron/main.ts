@@ -1488,7 +1488,6 @@ import { describeFormulaImage, describePageCaptureFallback, describeDoubleCaptur
 import { AUTO_FORMULA_IMAGE_MAX_AGE_MS, FormulaScreenshotHandoff, markMissingFormulas, type FormulaShot } from "./services/formulaScreenshotHandoff"
 import { setVerboseLoggingFlag } from "./verboseLog"
 import { ReleaseNotesManager } from "./update/ReleaseNotesManager"
-import { OllamaManager } from './services/OllamaManager'
 import { linkSessionToCalendar, cancelSessionCalendarLink } from './services/calendar/SessionCalendarLinker'
 import { configureAssistService, getAssistService } from './services/assist/AssistService'
 import { liveHelperDisplayKind, type LiveHelperAction } from './llm/liveHelpers'
@@ -1954,122 +1953,6 @@ export class AppState {
       this.cropperWindowHelper.preload();
     }
 
-    // Warm the local Whisper worker in the background so the first recording
-    // session starts instantly instead of waiting for model load from disk.
-    // Only fires if local-whisper is selected AND a model is already cached.
-    setImmediate(() => {
-      try {
-        const { CredentialsManager } = require('./services/CredentialsManager');
-        if (CredentialsManager.getInstance().getSttProvider() === 'local-whisper') {
-          const { isModelCached, MODEL_CATALOG_IDS } = require('./audio/whisper/modelManager');
-          const { modelPreloader } = require('./audio/whisper/modelPreloader');
-          const { resolveInferenceConfig } = require('./audio/whisper/inferenceConfig');
-          // Startup validation gate: if the persisted modelId isn't in the
-          // catalog (corrupted settings, model retired, fork diverged), reset
-          // to the safest fallback BEFORE preload — otherwise the worker
-          // crashes on init with a confusing "model not found" and the user
-          // is locked out of audio until they manually clear settings.
-          //
-          // Also consume the Whisper load sentinel before validation/preload. If
-          // it exists, the previous process died while loading that model natively
-          // (before JS error handlers could persist a cooldown). Reset any
-          // matching selection headlessly so one bad ONNX model cannot brick
-          // startup.
-          //
-          // Validate BOTH the global setting AND the per-channel overrides
-          // (when per-channel mode is enabled). Per-channel validation runs
-          // here because the per-channel id is read at meeting-start time
-          // (main.ts:1721-1726), not at this preload block — leaving it
-          // un-validated here means a corrupt per-channel id would still
-          // crash the meeting even though the global gate passes.
-          const FALLBACK = 'Xenova/whisper-tiny.en';
-          const poisoned = modelPreloader.consumePoisonedLoadSentinel?.();
-          if (poisoned?.modelId) {
-            let resetAny = false;
-            for (const key of ['localWhisperModel', 'localWhisperModelMic', 'localWhisperModelSystem'] as const) {
-              if (settingsManager.get(key) === poisoned.modelId) {
-                settingsManager.set(key, FALLBACK);
-                resetAny = true;
-              }
-            }
-            if (resetAny) {
-              const message = `Recovered from a local transcription model crash. Reset ${poisoned.modelId} to ${FALLBACK}.`;
-              console.warn(`[AppState] ${message}`);
-              this.setLocalWhisperRecoveryNotice({
-                recovered: true,
-                badModelId: poisoned.modelId,
-                fallbackModelId: FALLBACK,
-                message,
-              });
-            } else {
-              console.warn(`[AppState] Previous local Whisper load for ${poisoned.modelId} did not finish cleanly; current settings no longer reference it.`);
-            }
-          }
-          const rawModelId = settingsManager.get('localWhisperModel') ?? FALLBACK;
-          const modelId = MODEL_CATALOG_IDS.has(rawModelId) ? rawModelId : FALLBACK;
-          if (modelId !== rawModelId) {
-            console.warn(`[AppState] Persisted localWhisperModel "${rawModelId}" not in catalog — resetting to ${modelId}`);
-            settingsManager.set('localWhisperModel', modelId);
-          }
-          if (settingsManager.get('localWhisperPerChannelEnabled')) {
-            for (const key of ['localWhisperModelMic', 'localWhisperModelSystem'] as const) {
-              const raw = settingsManager.get(key);
-              if (raw && !MODEL_CATALOG_IDS.has(raw)) {
-                console.warn(`[AppState] Persisted ${key} "${raw}" not in catalog — resetting to ${FALLBACK}`);
-                settingsManager.set(key, FALLBACK);
-              }
-            }
-          }
-          const { dtype } = resolveInferenceConfig();
-
-          // Collect every model ID the user has selected (global + per-channel)
-          // so we can auto-repair each one that's missing or corrupt.
-          const { selectedLocalModelIds } = require('./audio/whisper/modelManager');
-          const modelIds = new Set<string>([modelId, ...selectedLocalModelIds((key: string) => settingsManager.get(key as any))]);
-
-          // Which model to warm: mic-channel > global (mic is the user's own
-          // voice — most latency-critical). The preloader is single-slot so we
-          // pick the highest-priority cached candidate.
-          const micOverride = settingsManager.get('localWhisperPerChannelEnabled')
-            ? (settingsManager.get('localWhisperModelMic') ?? '')
-            : '';
-          const preloadPriority = [
-            micOverride && MODEL_CATALOG_IDS.has(micOverride) ? micOverride : '',
-            modelId,
-          ].filter(Boolean);
-          const primaryPreloadId = preloadPriority.find(id => isModelCached(id, dtype)) ?? '';
-
-          const { LocalModelDownloadService, resolveLocalModelProviderName } = require('./services/LocalModelDownloadService');
-          for (const id of modelIds) {
-            if (isModelCached(id, dtype)) {
-              if (id === primaryPreloadId) {
-                console.log(`[AppState] Preloading local Whisper model: ${id}`);
-                modelPreloader.preload(id);
-              }
-            } else {
-              // Files are missing or corrupt — auto-download in the background
-              // so the user doesn't have to open Settings and click Download.
-              console.log(`[AppState] Local Whisper model "${id}" not cached — starting background download`);
-              // startWhenReady, not start: it first asks the system which
-              // proxy applies, so the download works on a network that needs one.
-              LocalModelDownloadService.getInstance().startWhenReady(resolveLocalModelProviderName(id), id).then(
-                (result: { success: boolean; error?: string; alreadyDownloading?: boolean }) => {
-                  if (!result.success && !result.alreadyDownloading) {
-                    console.warn(`[AppState] Auto-download for "${id}" rejected:`, result.error);
-                  }
-                },
-                (dlErr: any) => {
-                  console.warn(`[AppState] Auto-download for "${id}" failed to start:`, dlErr?.message);
-                },
-              );
-            }
-          }
-        }
-      } catch (e) {
-        // Non-fatal — recording still works, just with a cold-start delay
-        console.warn('[AppState] Local Whisper preload skipped:', e);
-      }
-    });
     this.scheduleLegacyCopyUpgrades();
 
     // Initialize KeybindManager
@@ -4023,28 +3906,6 @@ export class AppState {
         console.warn(`[Main] No API key for ${sttProvider} STT; transcription is off until one is saved`);
         stt = new MissingKeySTT(sttProvider) as unknown as STTProvider;
       }
-    } else if (sttProvider === 'apple-speech') {
-      stt = new AppleSpeechSTT();
-    } else if (sttProvider === 'local-whisper') {
-      const { LocalWhisperSTT } = require('./audio/LocalWhisperSTT');
-      const sm = SettingsManager.getInstance();
-      const globalModel = sm.get('localWhisperModel') ?? 'Xenova/whisper-tiny.en';
-      // Per-channel override: when enabled the two STT instances may load
-      // different models (e.g. Moonshine Tiny for mic, Moonshine Base for
-      // system audio). Falls back to globalModel if the per-channel slot is
-      // empty or the feature is disabled.
-      let modelId = globalModel;
-      if (sm.get('localWhisperPerChannelEnabled')) {
-        const override = speaker === 'interviewer'
-          ? sm.get('localWhisperModelSystem')
-          : sm.get('localWhisperModelMic');
-        if (override) modelId = override;
-      }
-      console.log(`[Main] Using LocalWhisperSTT for ${speaker}, model: ${modelId}`);
-      const lws = new LocalWhisperSTT(modelId);
-      // Channel label disambiguates the two concurrent instances in latency logs.
-      lws.setChannel(speaker === 'interviewer' ? 'system' : 'mic');
-      stt = lws as any;
     } else if (sttProvider === 'google') {
       stt = new GoogleSTT(speaker);
     } else {
@@ -11214,31 +11075,6 @@ async function initializeApp() {
     console.warn('[main] LocalModelDownloadService init failed (non-fatal):', e?.message);
   }
 
-  // Ollama is an external optional provider. Do not spawn it on startup unless
-  // the user explicitly selected/opted into it; Natively's packaged fallback
-  // stack must work without Ollama installed.
-  try {
-    const settingsManager = SettingsManager.getInstance();
-    const defaultModel = CredentialsManager.getInstance().getDefaultModel();
-    const shouldStartOllama =
-      settingsManager.get('autoStartOllama') === true ||
-      defaultModel.startsWith('ollama-') ||
-      defaultModel.startsWith('ollama:') ||
-      process.env.NATIVELY_AUTO_START_OLLAMA === '1';
-    if (shouldStartOllama) {
-      OllamaManager.getInstance().ensureRunning({
-        reason: settingsManager.get('autoStartOllama') === true ? 'auto-start-setting' : 'startup-selected',
-        selectedModel: defaultModel,
-      }).catch((err: any) => console.warn('[OllamaManager] Startup ensureRunning failed (non-fatal):', err?.message || err));
-    } else {
-      OllamaManager.getInstance().skipStartup('Ollama not selected; startup skipped');
-      console.log('[OllamaManager] Skipping Ollama startup; Ollama provider not selected');
-    }
-  } catch (err: any) {
-    console.warn('[OllamaManager] Startup selection check failed (non-fatal):', err?.message || err);
-    OllamaManager.getInstance().skipStartup('Ollama startup skipped after selection check failure');
-  }
-
   // NOTE: CredentialsManager.init() and loadStoredCredentials() are already called
   // above before this block — do NOT call them again here to avoid double key-load.
 
@@ -12687,9 +12523,6 @@ if (process.env.THINKING_MATRIX === '1') {
     } catch (e) {
       console.error('[main] Failed to dispose RAGManager during shutdown:', e);
     }
-
-    // Kill Ollama if we started it
-    OllamaManager.getInstance().stop();
 
     // Stop any in-flight Settings > Audio test so the OS mic indicator turns
     // off cleanly on quit. Without this, a user who quits while on the Audio

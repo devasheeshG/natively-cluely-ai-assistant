@@ -1,6 +1,6 @@
 {
   "name": "natively",
-  "version": "3.3.4",
+  "version": "3.3.5",
   "main": "dist-electron/electron/main.js",
   "engines": {
     "node": ">=22.13.0"
@@ -19,7 +19,7 @@
     "typecheck:ts7": "node node_modules/typescript7/lib/tsc.js -p tsconfig.json --noEmit",
     "typecheck:ts7:electron": "node node_modules/typescript7/lib/tsc.js -p electron/tsconfig.json --noEmit",
     "preview": "vite preview",
-    "postinstall": "patch-package && cross-env SHARP_IGNORE_GLOBAL_LIBVIPS=1 npm rebuild sharp && node scripts/rebuild-native-electron.js && node scripts/download-models.js && node scripts/ensure-sqlite-vec.js && node scripts/ensure-napi-canvas-mac-deps.js && node scripts/patch-electron-plist.js && node scripts/verify-native-arch.js",
+    "postinstall": "patch-package && cross-env SHARP_IGNORE_GLOBAL_LIBVIPS=1 npm rebuild sharp && node scripts/rebuild-native-electron.js && node scripts/ensure-sqlite-vec.js && node scripts/ensure-napi-canvas-mac-deps.js && node scripts/patch-electron-plist.js && node scripts/verify-native-arch.js",
     "rebuild:native": "node scripts/rebuild-native-electron.js && node scripts/verify-native-arch.js",
     "prepare": "husky",
     "electron:dev": "npm run build && npm run build:electron && cross-env NODE_ENV=development electron .",
@@ -109,7 +109,6 @@
     "benchmark:reranker:run": "npm run build:electron && node benchmarks/reranker-eval/run.mjs",
     "benchmark:reranker:score": "node benchmarks/reranker-eval/score.mjs",
     "benchmark:reranker": "npm run benchmark:reranker:run && npm run benchmark:reranker:score",
-    "verify:hindsight": "node scripts/verify-hindsight.mjs",
     "verify:opencode": "node scripts/verify-opencode.mjs",
     "verify:packaged-local-assets": "node scripts/verify-packaged-local-assets.mjs",
     "verify:mac-app-local-assets": "node scripts/verify-packaged-local-assets.mjs",
@@ -295,15 +294,6 @@
       {
         "from": "assets/natively.icns",
         "to": "natively.icns"
-      },
-      {
-        "from": "resources/models/",
-        "to": "models/",
-        "filter": [
-          "pipecat-ai/**",
-          "auto-answer-decider/manifest.json",
-          "auto-answer-decider/tokenizer/**"
-        ]
       }
     ],
     "mac": {
@@ -333,7 +323,6 @@
         "NSScreenCaptureUsageDescription": "Natively needs Screen Recording permission to capture system audio for meeting transcription.",
         "NSMicrophoneUsageDescription": "Natively needs microphone access to transcribe your voice during meetings.",
         "NSAudioCaptureUsageDescription": "Natively needs system audio access to transcribe meeting audio.",
-        "NSSpeechRecognitionUsageDescription": "Natively uses Apple Speech to transcribe meeting audio on your device.",
         "NSCalendarsFullAccessUsageDescription": "Natively uses your calendar to name your meetings and show who is in them. It never changes your events.",
         "NSCalendarsUsageDescription": "Natively uses your calendar to name your meetings and show who is in them. It never changes your events."
       }

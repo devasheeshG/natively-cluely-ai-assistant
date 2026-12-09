@@ -31,7 +31,6 @@ const GLOBAL_KEYS = [
   '__nativelySettingsManagerV1__',
   '__nativelyCredentialsManagerV1__',
   '__nativelyOllamaManagerV1__',
-  '__nativelyHindsightManagerV1__',
 ];
 
 function twoCopies(rel) {
@@ -112,11 +111,11 @@ describe('singleton state is process-wide, not per-bundle (2026-07-31 sweep)', (
       `colliding trace ids across copies: ${JSON.stringify(ids)} — per-bundle seq is back`);
   });
 
-  test('OllamaManager and HindsightManager: getInstance is one object across copies', () => {
-    for (const rel of ['electron/services/OllamaManager.js', 'electron/services/HindsightManager.js']) {
+  test('OllamaManager: getInstance is one object across copies', () => {
+    for (const rel of ['electron/services/OllamaManager.js']) {
       const [A, B] = twoCopies(rel);
-      const clsA = A.OllamaManager ?? A.HindsightManager;
-      const clsB = B.OllamaManager ?? B.HindsightManager;
+      const clsA = A.OllamaManager;
+      const clsB = B.OllamaManager;
       let a, b;
       try { a = clsA.getInstance(); b = clsB.getInstance(); } catch { continue; /* env-dependent ctor */ }
       assert.equal(a, b, `${rel}: two instances — duplicate spawn/backoff state is back`);

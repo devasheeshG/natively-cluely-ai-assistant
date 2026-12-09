@@ -38,10 +38,7 @@ const APPLE_SPEECH_HELPER = `${disguiseNames.darwin}-asr`;
 const PARAKEET_ANE_HELPER = `${disguiseNames.darwin}-parakeet`;
 
 // Required packaged model files (the source of truth for the local fallback stack).
-const REQUIRED_MODEL_FILES = [
-  'pipecat-ai/smart-turn-v3/manifest.json',
-  'pipecat-ai/smart-turn-v3/smart-turn-v3.1-cpu.onnx',
-];
+const REQUIRED_MODEL_FILES = [];
 
 // Required dependency directories in node_modules.
 const REQUIRED_PACKAGE_DIRS = [
@@ -359,7 +356,7 @@ function verifySource() {
   }
   const extraResources = pkg?.build?.extraResources || [];
   const hasModels = extraResources.some((e) => (typeof e === 'object' ? e.from : e) === 'resources/models/');
-  if (!hasModels) errors.push('package.json build.extraResources must copy resources/models/ → models/');
+  if (REQUIRED_MODEL_FILES.length && !hasModels) errors.push('package.json build.extraResources must copy resources/models/ → models/');
 
   // Worker files exist only after build:electron; warn (not fail) if not built yet.
   for (const rel of REQUIRED_WORKER_FILES) {
@@ -486,47 +483,7 @@ function verifyPackaged(appArg, platformArg) {
     if (!exists(full)) errors.push(`Missing unpacked worker: app.asar.unpacked/${rel}`);
   }
 
-  // Apple Speech helper (macOS only). Unlike every other asset above it is not
-  // copied by electron-builder's `files`/`extraResources` — scripts/after-pack.cjs
-  // compiles it straight into Contents/Resources/apple-speech/ per target arch.
-  // That made it the one packaged asset with no verification gate: if the hook
-  // is ever unwired, the app still builds and ships, and the failure surfaces
-  // only at runtime as a spawn ENOENT the moment a user picks Apple Speech.
-  if (platform === 'darwin') {
-    const helper = path.join(resources, 'apple-speech', APPLE_SPEECH_HELPER);
-    if (!exists(helper)) {
-      errors.push(
-        `Missing Apple Speech helper: Resources/apple-speech/${APPLE_SPEECH_HELPER} ` +
-        '(scripts/after-pack.cjs should have compiled it during afterPack).',
-      );
-    } else {
-      try {
-        fs.accessSync(helper, fs.constants.X_OK);
-      } catch {
-        errors.push(`Apple Speech helper is not executable: Resources/apple-speech/${APPLE_SPEECH_HELPER}`);
-      }
-    }
-  }
 
-  // Parakeet Neural Engine helper (Apple Silicon packages only), compiled into
-  // Contents/Resources/parakeet-ane/ by the same afterPack hook. Without it the
-  // app still works — Parakeet falls back to the ONNX CPU engine — so a missing
-  // helper is exactly the silent regression this gate exists to catch.
-  if (platform === 'darwin' && macAppHasArm64(path.resolve(appArg)) === true) {
-    const helper = path.join(resources, 'parakeet-ane', PARAKEET_ANE_HELPER);
-    if (!exists(helper)) {
-      errors.push(
-        `Missing Parakeet Neural Engine helper: Resources/parakeet-ane/${PARAKEET_ANE_HELPER} ` +
-        '(scripts/after-pack.cjs should have compiled it during afterPack).',
-      );
-    } else {
-      try {
-        fs.accessSync(helper, fs.constants.X_OK);
-      } catch {
-        errors.push(`Parakeet Neural Engine helper is not executable: Resources/parakeet-ane/${PARAKEET_ANE_HELPER}`);
-      }
-    }
-  }
 }
 
 // Exported for scripts/__tests__/verify-packaged-local-assets.test.mjs, which

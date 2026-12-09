@@ -28,7 +28,7 @@ import { PhoneMirrorSettings } from './settings/PhoneMirrorSettings';
 import { IntelligenceSettings } from './settings/IntelligenceSettings';
 import { OverlaySettings } from './settings/OverlaySettings';
 import { OverlayMockup } from './settings/OverlayMockup';
-import { LocalWhisperModelPanel, type ChannelConfig as LocalWhisperChannelConfig } from './LocalWhisperModelPanel';
+import type { ChannelConfig as LocalWhisperChannelConfig } from './LocalWhisperModelPanel';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { useShortcuts } from '../hooks/useShortcuts';
 import { isLinux, isMac, isWindows } from '../utils/platformUtils';
@@ -3748,11 +3748,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                Natively is our own logo component. Every option used to share one
                                                                generic <Mic>, which made the list unreadable at a glance. */
                                                             ...(hasNativelyKey ? [{ id: 'natively', label: 'Natively API', badge: 'Saved' as const, desc: t('Managed transcription via Natively backend'), color: 'blue', icon: <BrandMark provider="natively" />, neutralTile: true }] : []),
-                                                            /* Directly under Natively API: both are turnkey — no key to paste,
-                                                               nothing to configure — so they belong together at the top, ahead
-                                                               of the bring-your-own-key providers. macOS only; the mark is
-                                                               Apple's because the model runs on this machine. */
-                                                            ...(isMac ? [{ id: 'apple-speech', label: 'Apple Speech', badge: null, desc: t('On-device · macOS 26+'), color: 'green', icon: <BrandMark provider="apple" />, neutralTile: true }] : []),
                                                             { id: 'google', label: 'Google Cloud', badge: googleServiceAccountPath ? 'Saved' : null, desc: t('gRPC streaming via Service Account'), color: 'blue', icon: <BrandMark provider="google" />, neutralTile: true },
                                                             { id: 'groq', label: 'Groq Whisper', badge: hasStoredSttGroqKey ? 'Saved' : null, desc: t('Ultra-fast REST transcription'), color: 'orange', icon: <BrandMark provider="groq" />, neutralTile: true },
                                                             { id: 'nvidia_nim', label: 'Nvidia Nim', badge: hasStoredNvidiaNimKey ? 'Saved' : null, desc: t('Low-latency Nemotron / Parakeet streaming ASR'), color: 'green', icon: <BrandMark provider="nvidia_nim" />, neutralTile: true },
@@ -3766,16 +3761,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                both themes — it is a brand colour pair, not a themed surface. */
                                                             { id: 'soniox', label: 'Soniox', badge: hasStoredSonioxKey ? 'Saved' : null, desc: t('60+ languages, multilingual, domain context'), color: 'cyan', icon: <BrandMonogram name="Soniox" />, tileClassName: 'bg-black text-white' },
                                                             { id: 'qwen', label: 'Qwen ASR', badge: hasStoredQwenAsrKey ? 'Saved' : null, desc: t('Real-time transcription via Alibaba Cloud (Beijing)'), color: 'blue', icon: <BrandMonogram name="Qwen" />, tileClassName: 'bg-indigo-600 text-white' },
-                                                            /* Label only — the `local-whisper` id stays as-is. It is the persisted
-                                                               sttProvider value and is matched across the main process, IPC and
-                                                               CredentialsManager, so renaming it would strand every existing user
-                                                               on a provider the app no longer recognises. */
-                                                            /* The host OS mark: these models run on THIS machine, so the platform is
-                                                               the identity. Apple on macOS; on Windows the Microsoft mark, because no
-                                                               Windows logo exists under a licence compatible with AGPL-3.0 (it is in
-                                                               neither lobehub nor simple-icons — see the README). `isMac` is the same
-                                                               platform source the rest of this panel uses. */
-                                                            { id: 'local-whisper', label: 'Local Models', badge: null, desc: t('Privacy-first: runs 100% on your device'), color: 'green', icon: <BrandMark provider={isMac ? 'apple' : 'microsoft'} />, neutralTile: true },
                                                         ]}
                                                     />
                                                 </div>
@@ -4158,16 +4143,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 </div>
                                                 );
                                             })()}
-
-                                            {sttProvider === 'apple-speech' && (
-                                                <p className="text-xs text-text-secondary settings-swap-in">{t('Transcribes on this Mac. “Auto” follows your system language.')}</p>
-                                            )}
-                                            {/* Local Whisper Model Panel */}
-                                            {sttProvider === 'local-whisper' && (
-                                                <div className="settings-swap-in">
-                                                    <LocalWhisperModelPanel onModelConfigChanged={setLocalWhisperConfig} />
-                                                </div>
-                                            )}
 
                                             {/* Recognition Language Family — options restricted to what the
                                                 active local model accepts (per its official docs); greyed out

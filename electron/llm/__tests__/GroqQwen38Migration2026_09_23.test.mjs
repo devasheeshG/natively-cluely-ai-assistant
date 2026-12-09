@@ -74,14 +74,13 @@ describe('every hand-written default site names the live id (drift guard)', () =
     // No 'Help text' site: Setup & Help was rewritten (2026-09-25) to name no
     // provider default models — the stale ids it carried were why it drifted — so
     // there is no hand-written default left there to guard.
-    ['Hindsight sidecar default', 'scripts/hindsight-llm-config.mjs', new RegExp(`'groq/${esc(PRIMARY)}'`)],
   ];
   for (const [name, file, re] of sites) {
     test(`${name} (${file})`, () => assert.match(src(file), re));
   }
 
   test('no live routing/baseline site still names the retired id', () => {
-    for (const file of ['electron/llm/ProviderRouter.ts', 'electron/services/ModelVersionManager.ts', 'src/utils/modelUtils.ts', 'scripts/hindsight-llm-config.mjs']) {
+    for (const file of ['electron/llm/ProviderRouter.ts', 'electron/services/ModelVersionManager.ts', 'src/utils/modelUtils.ts']) {
       assert.doesNotMatch(src(file), /'(groq\/)?qwen\/qwen3\.6-27b'/, file);
     }
   });

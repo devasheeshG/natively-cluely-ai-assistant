@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const buildScript = require('../build-apple-speech.js');
-const { runAfterPack } = require('../after-pack.cjs');
 
 function fixtureRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'apple-speech-build-test-'));
@@ -60,17 +59,11 @@ test('packaging uses the composite afterPack hook without a shared extraResource
   );
 });
 
-test('packaged and development apps declare the Apple Speech privacy purpose', () => {
+test('the cloud-only package does not request on-device speech recognition', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.match(
-    pkg.build.mac?.extendInfo?.NSSpeechRecognitionUsageDescription ?? '',
-    /Apple Speech.*on your device/i,
-  );
-  const devPlistPatch = fs.readFileSync(
-    path.join(repoRoot, 'scripts', 'patch-electron-plist.js'),
-    'utf8',
-  );
-  assert.match(devPlistPatch, /NSSpeechRecognitionUsageDescription/);
+  assert.equal(pkg.build.mac?.extendInfo?.NSSpeechRecognitionUsageDescription, undefined);
+  const hook = fs.readFileSync(path.join(repoRoot, 'scripts', 'after-pack.cjs'), 'utf8');
+  assert.doesNotMatch(hook, /build-apple-speech|build-parakeet-ane/);
 });
 
 test('release runner carries the macOS 26 SDK required by SpeechTranscriber', () => {
@@ -209,42 +202,7 @@ test('afterPack destination is private to one target app', () => {
   });
 });
 
-test('composite afterPack builds the helpers before the existing signing hook', async () => {
-  const events = [];
-  const context = { arch: 3 };
-  await runAfterPack(context, {
-    buildHelper: async (received) => {
-      assert.equal(received, context);
-      events.push('build');
-    },
-    buildParakeetAne: async (received) => {
-      assert.equal(received, context);
-      events.push('parakeet-ane');
-    },
-    bundleVcRuntime: async () => { events.push('vc-runtime'); },
-    flipFuses: async (received) => {
-      assert.equal(received, context);
-      events.push('fuses');
-    },
-    signApp: async (received) => {
-      assert.equal(received, context);
-      events.push('sign');
-    },
-  });
-  assert.deepEqual(events, ['build', 'parakeet-ane', 'vc-runtime', 'fuses', 'sign']);
-});
 
-test('a helper build failure stops signing and therefore stops packaging', async () => {
-  let signed = false;
-  await assert.rejects(
-    runAfterPack({}, {
-      buildHelper: async () => { throw new Error('SDK too old'); },
-      signApp: async () => { signed = true; },
-    }),
-    /SDK too old/
-  );
-  assert.equal(signed, false);
-});
 
 test('CLI parser accepts explicit universal output and rejects missing values', () => {
   const parsed = buildScript.parseCliArgs(['--arch=universal', '--output', './helper']);

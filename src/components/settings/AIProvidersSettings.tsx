@@ -2638,7 +2638,7 @@ const SCOPE_ROWS = [
 // file for emoji codepoints, including in comments.)
 const PROVIDER_TABS = [
     { id: 'cloud' as const, label: 'Cloud Providers', Icon: Cloud },
-    { id: 'gateways' as const, label: 'Local & Gateways', Icon: Server },
+    { id: 'gateways' as const, label: 'Gateways', Icon: Server },
     { id: 'vision' as const, label: 'Privacy', Icon: Eye },
 ];
 type ProviderTabId = (typeof PROVIDER_TABS)[number]['id'];
@@ -3525,27 +3525,12 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
     const [customVision, setCustomVision] = useState<'auto' | 'on' | 'off'>('auto');
     const [curlError, setCurlError] = useState<string | null>(null);
 
-    // --- Local (Ollama) ---
-    const [ollamaModels, setOllamaModels] = useState<string[]>([]);
-    // Whether a denied scope would ACTUALLY be handled on-device — answered by the
-    // main process (LLMHelper.scopeFallbackAvailable) so this shares the enforcement
-    // predicate instead of re-deriving it. Split because the gate passes
-    // needsVision=true only for screenshots. Starts false/false so the privacy UI
-    // never promises on-device handling before it knows.
-    const [localFallback, setLocalFallback] = useState<{ text: boolean; vision: boolean }>({ text: false, vision: false });
-    const [ollamaStatus, setOllamaStatus] = useState<'checking' | 'detected' | 'not-found' | 'fixing'>('checking');
-    // "Reads images" for the installed Ollama models (their rows are not an AipModelList).
-    const ollamaVisionIds = useMemo(() => ollamaModels.map(m => `ollama-${m}`), [ollamaModels]);
-    const ollamaVision = useVisionStates(ollamaVisionIds, ollamaStatus === 'detected');
-    const [ollamaVisionOpen, setOllamaVisionOpen] = useState<string | null>(null);
-    const [ollamaRestarted, setOllamaRestarted] = useState(false);
     const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
     const [confirmBusy, setConfirmBusy] = useState(false);
     const [activeTab, setActiveTab] = useState<ProviderTabId>('cloud');
     // Index drives the pill's spring target; -1 can't happen (state is typed to
     // the tab ids) but Math.max keeps a bad persisted value from shifting it off-track.
     const activeTabIndex = Math.max(0, PROVIDER_TABS.findIndex((tab) => tab.id === activeTab));
-    const [isRefreshingOllama, setIsRefreshingOllama] = useState(false);
     // Roving tabindex: only the selected tab is a tab stop, so Arrow/Home/End
     // are the ONLY way to reach the other two. Without this a keyboard user
     // landed on the active tab and could never leave it.
@@ -3718,98 +3703,16 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
     const scopesMotionReady = useMotionReadyAfter(scopesLoaded);
     const [providerDataScopes, setProviderDataScopes] = useState<{ transcript?: boolean; screenshots?: boolean; reference_files?: boolean; profile_history?: boolean; embeddings?: boolean; post_call_summary?: boolean }>({});
 
-    // `screenUnderstandingMode` is one enum with three values, but it answers two
-    // independent user questions. Presenting it as three radios forced the user to
-    // read our provider-fallback architecture; presenting it as two switches asks
-    // what they actually care about.
-    //
-    //   local-only OFF + require OFF  -> 'vision_first'   (cascade, most permissive)
-    //   local-only OFF + require ON   -> 'vision_only'    (never silently drop)
-    //   local-only ON                 -> 'private_vision' (local vision only)
-    //
-    // 'private_vision' already requires a local vision provider, so the require
-    // switch is implied — and disabled — while local-only is on. Both switches stay
-    // in ONE card on purpose: they write the same enum, so splitting them across
-    // tabs would let one clobber the other's choice.
-    const visionLocalOnly = screenUnderstandingMode === 'private_vision';
-    const visionRequired = screenUnderstandingMode === 'vision_only' || visionLocalOnly;
-
-    // Three enum values, two switches — so 'private_vision' cannot represent what
-    // the "Require" switch was set to before local-only was turned on. Deriving it
-    // (`visionRequired` above is true whenever local-only is) meant turning
-    // local-only back OFF resolved `required` as true and landed on 'vision_only',
-    // never 'vision_first'. A switch the user never touched silently latched ON and
-    // there was no UI path back to the default. Remembering the pre-local-only
-    // value restores the round-trip WITHIN A MOUNT — this is a ref, not persisted
-    // state, so closing Settings between the two toggles loses it and leaving
-    // local-only lands on 'vision_first'. That is the safe direction (the old bug
-    // latched "Require" ON with no way back); persisting it would need a second
-    // stored field, which the enum deliberately does not have.
-    const requiredBeforeLocalOnly = useRef<boolean | null>(null);
-
-    const applyVisionMode = async (localOnly: boolean, required: boolean) => {
-        // Snapshot what a refused write has to be rolled back TO. Both of these
-        // are mutated below, so capture before, not after.
-        const previousMode = screenUnderstandingMode;
-        const previousRequiredBefore = requiredBeforeLocalOnly.current;
-
-        let effectiveRequired = required;
-        if (localOnly && !visionLocalOnly) {
-            // Entering local-only: stash what "Require" really was, since the
-            // enum is about to stop being able to express it.
-            requiredBeforeLocalOnly.current = screenUnderstandingMode === 'vision_only';
-        } else if (!localOnly && visionLocalOnly) {
-            // Leaving local-only: restore it rather than reading it back off the
-            // derived value, which is unconditionally true while local-only is on.
-            effectiveRequired = requiredBeforeLocalOnly.current ?? false;
-            requiredBeforeLocalOnly.current = null;
-        }
-        const mode = localOnly ? 'private_vision' : (effectiveRequired ? 'vision_only' : 'vision_first');
-        setScreenUnderstandingMode(mode);
-
-        // CR-04 follow-up: the handler refuses when the settings store is degraded
-        // and — correctly — no longer broadcasts, so the
-        // onScreenUnderstandingModeChanged subscription that normally re-converges
-        // this component never fires. Setting local state optimistically and
-        // ignoring the result therefore left THIS window showing a privacy mode
-        // that was never saved, while main and disk held the old one. On a setting
-        // whose copy promises "cloud vision is never called", a mode the UI only
-        // THINKS it is in is not cosmetic. Roll back on refusal.
+    const visionRequired = screenUnderstandingMode === 'vision_only';
+    const setVisionRequired = async (required: boolean) => {
+        const mode = required ? 'vision_only' : 'vision_first';
         try {
-            const res = await window.electronAPI?.setScreenUnderstandingMode?.(mode);
-            if (res && res.success === false) {
-                setScreenUnderstandingMode(previousMode);
-                requiredBeforeLocalOnly.current = previousRequiredBefore;
-                console.warn('[AIProviders] screen-understanding mode was not saved:', res.error);
-            }
-        } catch (e) {
-            // Now that this is awaited, a rejected IPC would surface as an
-            // unhandled rejection from an onChange handler. A failed write must
-            // roll the switch back for the same reason a refused one does.
-            setScreenUnderstandingMode(previousMode);
-            requiredBeforeLocalOnly.current = previousRequiredBefore;
-            console.warn('[AIProviders] screen-understanding mode write failed:', e);
-        }
+            const result = await window.electronAPI?.setScreenUnderstandingMode?.(mode);
+            if (result?.success) setScreenUnderstandingMode(mode);
+        } catch { /* the last persisted value stays visible */ }
     };
 
-    // Where a disabled scope's data actually goes. Must match ENFORCEMENT
-    // (LLMHelper.scopeFallbackAvailable), not `ollamaModels.length > 0` — which
-    // counted `nomic-embed-text` as a vision fallback AND ignored that the gate
-    // only fires when Ollama is the selected provider.
-    // The gate computes needsVision ONCE PER TURN, as
-    // `deniedOutboundScopes.includes('screenshots')` — not per scope. So when
-    // Screenshots is also denied, a turn carrying an image resolves the local
-    // fallback for EVERY denied scope against the vision-capable predicate.
-    // Keying each row on its own scope in isolation over-promised: with
-    // Transcripts+Screenshots off and a text-only Ollama, the Transcripts row
-    // claimed "On-device" while the real gate refused the turn.
-    const localFallbackFor = (key: string) =>
-        (key === 'screenshots' || providerDataScopes.screenshots === false)
-            ? localFallback.vision
-            : localFallback.text;
-    // Card-level shorthand: the Screenshots card is about images, so it asks the
-    // vision question.
-    const localFallbackAvailable = localFallback.vision;
+    const localFallbackFor = (_scope: string) => false;
     const disabledScopeCount = SCOPE_ROWS.filter(r => providerDataScopes[r.key] === false).length;
 
     // Load Initial Data
@@ -3956,9 +3859,6 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
 
                 const directEnabled = await window.electronAPI?.getDirectAssistEnabled?.();
                 setDirectAssistEnabled(directEnabled === true);
-
-                // Check Ollama
-                checkOllama();
 
                 // Mark credentials as fully loaded only after custom/default model
                 // state is refreshed, so the stale-default guard doesn't reset a
@@ -4168,9 +4068,6 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
         if (isProviderEnabled('custom')) {
             customProviders.forEach(p => opts.push({ id: p.id, name: p.name }));
         }
-        if (isProviderEnabled('ollama')) {
-            ollamaModels.forEach(m => opts.push({ id: `ollama-${m}`, name: `${m} (Local)` }));
-        }
         return opts;
     };
 
@@ -4218,7 +4115,7 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
             || opts[0].id;
         setDefaultModel(next);
         window.electronAPI?.setDefaultModel?.(next).catch(console.error);
-    }, [credentialsLoaded, defaultModel, hasStoredKey, preferredModels, isCodexReady, codexCliConfig.model, codexModelCatalog, customProviders, ollamaModels, litellmModels, ninerouterModels, disabledProviders, cloudEnabledModels, antigravityStatus.signedIn, antigravityModels, antigravityError]);
+    }, [credentialsLoaded, defaultModel, hasStoredKey, preferredModels, isCodexReady, codexCliConfig.model, codexModelCatalog, customProviders, litellmModels, ninerouterModels, disabledProviders, cloudEnabledModels, antigravityStatus.signedIn, antigravityModels, antigravityError]);
 
     // Load LiteLLM model IDs only when the proxy is configured. The active-model
     // selector should not expose stale `litellm/...` choices after the proxy is
@@ -4550,18 +4447,6 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
         }
     }, [credentialsLoaded, canUseFastMode, fastResponseMode]);
 
-    // Poll for Ollama status every 3 seconds requesting smart start on mount
-    useEffect(() => {
-        // Immediate "Smart Start" check
-        ensureOllamaStartup();
-
-        // Background polling for maintenance
-        const interval = setInterval(() => {
-            checkOllama(false);
-        }, 3000);
-        return () => clearInterval(interval);
-    }, []);
-
     // Wire up Codex OAuth IPC events. The main process emits these as
     // login progresses (or fails, or refreshes in the background) and
     // we mirror the state into the React tree. Each subscription
@@ -4652,113 +4537,7 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
         }
     }, []);
 
-    const ensureOllamaStartup = async () => {
-        setOllamaStatus('checking');
-        try {
-            // electronAPI.ensureOllamaRunning, NOT a generic `invoke`.
-            //
-            // This called `window.electronAPI?.invoke?.('ensure-ollama-running')`
-            // behind a @ts-ignore, and this preload exposes NO generic `invoke`
-            // (the only passthrough, e2eInvoke, is undefined unless
-            // NATIVELY_E2E=1). So the optional call short-circuited, `result`
-            // was always undefined, and the branch below reported 'not-found'
-            // WITHOUT EVER TRYING TO START THE DAEMON. The @ts-ignore is what
-            // let it typecheck.
-            const result = await window.electronAPI?.ensureOllamaRunning?.();
-            if (result && result.success) {
-                // It's running (or just started), now fetch models
-                checkOllama(true);
-            } else {
-                setOllamaStatus('not-found');
-            }
-        } catch (e) {
-            console.warn("Ollama ensure startup failed:", e);
-            setOllamaStatus('not-found');
-        }
-    };
 
-    // The poll below runs every 3s and each pass makes real HTTP calls to the
-    // Ollama daemon. Without a guard, a slow daemon lets passes stack up.
-    const checkOllamaInFlight = useRef(false);
-
-    const checkOllama = async (_isInitial = true) => {
-        // Don't override 'checking' if we are already in smart-start mode
-        // if (isInitial) setOllamaStatus('checking');
-        if (checkOllamaInFlight.current) return;
-        checkOllamaInFlight.current = true;
-        try {
-            await checkOllamaInner();
-        } finally {
-            checkOllamaInFlight.current = false;
-        }
-    };
-
-    const checkOllamaInner = async () => {
-
-        // Refreshed OUTSIDE the models try/catch on purpose. "Ollama has models
-        // installed" and "a denied scope would actually be served locally" are
-        // different questions — the gate also requires Ollama to be the SELECTED
-        // provider, which the user can change from this very screen. If this rode
-        // along inside the block below, a getAvailableOllamaModels() throw (Ollama
-        // stopped mid-session) would skip it and leave the Privacy card showing a
-        // stale "On-device" for content that is now being dropped. Fail closed.
-        try {
-            const st = await window.electronAPI?.getLocalFallbackStatus?.();
-            setLocalFallback({ text: Boolean(st?.text), vision: Boolean(st?.vision) });
-        } catch { setLocalFallback({ text: false, vision: false }); }
-
-        try {
-            // @ts-ignore
-            const models = await window.electronAPI?.getAvailableOllamaModels?.();
-            const usable = Array.isArray(models) ? models : [];
-            setOllamaModels(usable);
-
-            if (usable.length > 0) {
-                setOllamaStatus('detected');
-            } else {
-                // An empty list is NOT proof the daemon is missing. This handler
-                // answers with generation-capable models, and Natively itself
-                // pulls nomic-embed-text for retrieval — so a perfectly healthy
-                // Ollama holding only that embedder lands here. Reporting "Not
-                // found" would offer Auto-Fix, whose force-restart path can
-                // `kill -9` an app-managed daemon that is working fine.
-                // Ask the daemon directly instead; 'detected' with an empty list
-                // already has its own copy ("running but no models found").
-                let reachable = false;
-                try { reachable = Boolean(await window.electronAPI?.isOllamaReachable?.()); } catch { /* treated as unreachable */ }
-                if (reachable) {
-                    setOllamaStatus('detected');
-                } else if (ollamaStatus !== 'detected') {
-                    // Only set not-found if we haven't detected it yet
-                    setOllamaStatus('not-found');
-                }
-            }
-        } catch (e) {
-            // console.warn(`Ollama check failed:`, e);
-            if (ollamaStatus !== 'detected') {
-                setOllamaStatus('not-found');
-            }
-        }
-    };
-
-    const handleFixOllama = async () => {
-        setOllamaStatus('fixing');
-        try {
-            // Same defect: forceRestartOllama IS bridged, but reaching it
-            // through the nonexistent generic `invoke` silently did nothing.
-            const result = await window.electronAPI?.forceRestartOllama?.();
-            if (result && result.success) {
-                setOllamaRestarted(true);
-                // Wait for server to be ready
-                setTimeout(() => checkOllama(false), 2000);
-            } else {
-                setOllamaStatus('not-found');
-            }
-        } catch (e) {
-            console.error("Fix failed", e);
-            setOllamaStatus('not-found');
-        }
-    };
 
     const saveCodexCliConfig = async (next = codexCliConfig) => {
         // Auto-enable when signed in; no manual toggle needed.
@@ -6556,146 +6335,6 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                 </div>
             </div>
 
-            {/* Local (Ollama) Providers */}
-            <div className="space-y-5">
-                <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                        <AipProviderMark provider="ollama" name="Ollama" className="mt-0.5" />
-                        <div className="min-w-0">
-                            <h3 className="settings-heading aip-hero mb-1">{t('Local Models (Ollama)')}</h3>
-                            <p className="text-xs aip-muted">{t('Run open-source models locally.')}</p>
-                        </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                        <button
-                            onClick={async () => {
-                                setIsRefreshingOllama(true);
-                                await checkOllama(false);
-                                // Add a small delay for visual feedback if the check is too fast
-                                setTimeout(() => setIsRefreshingOllama(false), 500);
-                            }}
-                            className="aip-btn"
-                            data-icon="true"
-                            data-variant="ghost"
-                            title={t("Refresh Ollama")}
-                            disabled={isRefreshingOllama}
-                        >
-                            <RefreshCw size={16} strokeWidth={1.75} className={isRefreshingOllama ? "aip-spinner" : ""} />
-                        </button>
-                        <AipSwitch
-                            checked={!disabledProviders.includes('ollama')}
-                            onChange={() => handleToggleProvider('ollama', disabledProviders.includes('ollama'))}
-                            label={`${disabledProviders.includes('ollama') ? t('Enable') : t('Disable')} Ollama`}
-                            title={disabledProviders.includes('ollama') ? t('Enable provider') : t('Disable provider')}
-                        />
-                    </div>
-                </div>
-
-                {/* NOTE: nothing in this block may carry an entrance animation.
-                    checkOllama() polls every 3s, so anything keyed on
-                    ollamaStatus would re-fire forever and a transient blip
-                    would flash the block twice. */}
-                <div className="aip-card p-5">
-                    {ollamaStatus === 'checking' && (
-                        <div className="flex items-center gap-2 text-xs aip-muted">
-                            <AipBadge tone="info" label={t('Checking')} busy />
-                            {t('Checking for Ollama...')}
-                        </div>
-                    )}
-
-                    {ollamaStatus === 'fixing' && (
-                        <div className="flex items-center gap-2 text-xs aip-muted">
-                            <AipBadge tone="info" label={t('Fixing')} busy />
-                            {t('Attempting to auto-fix connection...')}
-                        </div>
-                    )}
-
-                    {ollamaStatus === 'not-found' && (
-                        <div className="flex flex-col gap-2">
-                            <div className="flex items-center gap-2">
-                                <AipBadge tone="danger" label={t('Not found')} />
-                                <span className="text-xs aip-danger-fg">{t('Ollama not detected')}</span>
-                            </div>
-                            <div className="flex items-center gap-2 flex-wrap">
-                                {/* Kept as one translated key — it exists in all four
-                                    generated dictionaries. Splitting it out to wrap
-                                    `ollama serve` in .aip-code-inline is Stage 5's job
-                                    and needs the dictionaries regenerated. */}
-                                <p className="text-xs aip-muted">
-                                    {t('Ensure Ollama is running (`ollama serve`).')}
-                                </p>
-                                <button
-                                    onClick={handleFixOllama}
-                                    className="aip-btn"
-                                    data-size="sm"
-                                >
-                                    {t('Auto-Fix Connection')}
-                                </button>
-                            </div>
-                        </div>
-                    )}
-
-                    {ollamaStatus === 'detected' && ollamaModels.length > 0 && (
-                        <div className="space-y-3">
-                            <div className="flex items-center gap-2 mb-3">
-                                <AipBadge tone="ok" label={t('Running')} />
-                                <span className="text-xs aip-muted">{t('Ollama connected')}</span>
-                            </div>
-
-                            <div className="grid grid-cols-1 gap-2">
-                                {ollamaModels.map((model, i) => {
-                                    const pickerId = `ollama-${model}`;
-                                    const visionState = ollamaVision.states[pickerId];
-                                    const panelId = `aip-ollama-vision-${i}`;
-                                    return (
-                                        <div key={model} className="aip-well p-2">
-                                            <div className="flex items-center gap-2">
-                                                <span className="aip-mono truncate flex-1 min-w-0">{model}</span>
-                                                {visionState && (
-                                                    <AipVisionButton
-                                                        state={visionState}
-                                                        open={ollamaVisionOpen === model}
-                                                        controls={panelId}
-                                                        onClick={() => setOllamaVisionOpen(cur => cur === model ? null : model)}
-                                                    />
-                                                )}
-                                                <AipBadge tone="neutral" label={t('Local')} />
-                                            </div>
-                                            {visionState && (
-                                                <AipVisionDetail
-                                                    id={panelId}
-                                                    state={visionState}
-                                                    open={ollamaVisionOpen === model}
-                                                    onSet={(setting) => { void ollamaVision.set(pickerId, setting); }}
-                                                    onRetest={() => { void ollamaVision.retest(pickerId); }}
-                                                />
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        </div>
-                    )}
-                    {ollamaStatus === 'detected' && ollamaModels.length === 0 && (
-                        <div className="flex flex-col gap-2">
-                            <div className="flex items-center gap-2">
-                                <AipBadge tone="ok" label={t('Running')} />
-                                <span className="text-xs aip-muted">{t('Ollama connected')}</span>
-                            </div>
-                            {/* "no models found" was true of the old raw list and
-                                is not true now: this list is generation-capable
-                                models, and a fresh install can hold exactly the
-                                nomic-embed-text Natively pulled for retrieval.
-                                Telling that user nothing is installed sends them
-                                to fix something that is not broken. */}
-                            <div className="text-xs aip-muted">
-                                {t('No model here can generate text yet. Embedding models cannot chat. Run `ollama pull qwen2.5:3b` to add one.')}
-                            </div>
-                        </div>
-                    )}
-                </div>
-            </div>
-
             {/* Custom Providers */}
             <div className="space-y-5">
                 <div className="flex items-center justify-between mb-2">
@@ -6834,15 +6473,7 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                                     <div className="min-w-0">
                                         <p className="text-xs aip-muted mb-2 font-medium">{t('Examples')}</p>
                                         <div className="space-y-3 min-w-0">
-                                            {/* Ollama Example */}
-                                            <div className="min-w-0">
-                                                <div className="aip-label mb-1.5">{t('Local (Ollama)')}</div>
-                                                <div className="aip-well aip-scroll-x p-2.5 min-w-0">
-                                                    <code className="aip-mono whitespace-pre block">
-                                                        curl http://localhost:11434/api/generate -d '{"{"}"model": "llama3", "prompt": "{`{{TEXT}}`}"{"}"}'
-                                                    </code>
-                                                </div>
-                                            </div>
+
 
                                             {/* OpenAI Example */}
                                             <div className="min-w-0">
@@ -6975,41 +6606,17 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                 <div className="aip-card p-5 flex flex-col gap-3">
                     <div className="flex items-center justify-between gap-3">
                         <div className="flex flex-col min-w-0">
-                            <span className="text-xs aip-hero font-semibold">{t('Keep screenshots on this device')}</span>
-                            <span className="aip-meta leading-snug mt-0.5">
-                                {t('Use a local vision model (Ollama) only. Cloud vision is never called.')}
-                            </span>
-                        </div>
-                        <AipSwitch
-                            checked={visionLocalOnly}
-                            label={t('Keep screenshots on this device')}
-                            onChange={(next) => applyVisionMode(next, visionRequired)}
-                        />
-                    </div>
-
-                    {visionLocalOnly && !localFallbackAvailable && (
-                        <div className="aip-inline-warn flex items-start gap-2">
-                            <AlertCircle size={12} strokeWidth={1.75} className="shrink-0 mt-0.5" aria-hidden="true" />
-                            <span>{t('No local vision model is installed. Screenshot questions will be refused rather than sent to the cloud. Install a vision-capable model under Local & Gateways.')}</span>
-                        </div>
-                    )}
-
-                    <div className="flex items-center justify-between gap-3 pt-3 border-t" style={{ borderColor: 'var(--aip-divider)' }}>
-                        <div className="flex flex-col min-w-0">
-                            <span className={`text-xs font-semibold ${visionLocalOnly ? 'aip-faint' : 'aip-hero'}`}>
+                            <span className="text-xs font-semibold aip-hero">
                                 {t('Require a vision-capable provider')}
                             </span>
                             <span className="aip-meta leading-snug mt-0.5">
-                                {visionLocalOnly
-                                    ? t('Always on while screenshots stay on this device.')
-                                    : t('Fail with a clear error instead of quietly answering without the screenshot.')}
+                                {t('Fail with a clear error if the selected provider cannot read a screenshot.')}
                             </span>
                         </div>
                         <AipSwitch
                             checked={visionRequired}
-                            disabled={visionLocalOnly}
                             label={t('Require a vision-capable provider')}
-                            onChange={(next) => applyVisionMode(visionLocalOnly, next)}
+                            onChange={setVisionRequired}
                         />
                     </div>
 
@@ -7043,27 +6650,6 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                         />
                     </div>
 
-                    {/* The two cards answer overlapping questions and previously never
-                        referenced each other, leaving the user to reconcile them.
-
-                        The note used to assert "behaves as on-device only" with no
-                        local-model term at all. With the scope off and nothing local
-                        installed the screenshot is DROPPED and the question answered
-                        without it — the opposite of on-device processing, and the same
-                        card's own "Omitted" badge already said so. Each branch below
-                        states what actually happens, mirroring visionPolicy.ts. */}
-                    {!visionLocalOnly && providerDataScopes.screenshots === false && (
-                        <div className="flex items-start gap-2 pt-3 border-t" style={{ borderColor: 'var(--aip-divider)' }}>
-                            <Info size={12} strokeWidth={1.75} className="aip-faint shrink-0 mt-0.5" aria-hidden="true" />
-                            <p className="aip-meta leading-relaxed">
-                                {localFallbackAvailable
-                                    ? t('Screenshots are already blocked from cloud providers by the data scope below, so your local vision model handles them.')
-                                    : visionRequired
-                                        ? t('Screenshots are blocked from cloud providers by the data scope below, and no local vision model is installed. Screenshot questions will be refused rather than answered without the image.')
-                                        : t('Screenshots are blocked from cloud providers by the data scope below, and no local vision model is installed — so the screenshot is discarded and the question is answered without it.')}
-                            </p>
-                        </div>
-                    )}
                 </div>
             </div>
 
@@ -7165,13 +6751,13 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
                             no local fallback makes the whole cascade refuse and the user
                             sees "All AI providers failed" with no stated cause. Said
                             plainly here because nothing else in the UI says it. */}
-                        <span>{t('With Transcripts off and no local model selected, cloud requests are refused entirely — answers will fail rather than run without the transcript. Select Ollama under Local & Gateways to keep answering on-device.')}</span>
+                        <span>{t('With Transcripts off and no local model selected, cloud requests are refused entirely — answers will fail rather than run without the transcript. ')}</span>
                     </div>
                 )}
                 {disabledScopeCount > 0 && !localFallbackFor('reference_files') && providerDataScopes.transcript !== false && (
                     <div className="aip-inline-warn aip-panel-fade flex items-start gap-2" role="status">
                         <AlertCircle size={12} strokeWidth={1.75} className="shrink-0 mt-0.5" aria-hidden="true" />
-                        <span>{t('Disabled types are dropped from context, not handled on-device — select a local model under Local & Gateways to keep them.')}</span>
+                        <span>{t('Disabled data types are left out of cloud requests.')}</span>
                     </div>
                 )}
             </div>

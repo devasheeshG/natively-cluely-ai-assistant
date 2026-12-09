@@ -471,6 +471,7 @@ export class MeetingPersistence {
     // its id; the live copy holds the whole meeting too, so a crash keeps it.
     private preparation = '';
     private attachmentPartId: string | null = null;
+    private readonly archivedScreenshotIds = new Map<string, string>();
     private resumeBase: ResumeBase | null = null;
     // Who may write each meeting's notes (2026-11-02). Every notes pass claims
     // the meeting (Stop, recovery) and a Resume claims it too, so a pass still
@@ -587,12 +588,17 @@ export class MeetingPersistence {
         this.liveJournal.begin(id, startedAt);
         const partId = crypto.randomUUID().replace(/-/g, '');
         this.attachmentPartId = partId;
+        this.archivedScreenshotIds.clear();
         const store = new ChatAttachmentStore(app.getPath('userData'));
         this.session.setUsageImageArchive?.((paths) => {
             if (this.liveJournal.meetingId !== id || this.mustNotPersist()) return [];
             const ids: string[] = [];
             for (const source of new Set(paths)) {
-                try { ids.push(store.archive(id, partId, source)); }
+                try {
+                    const attachmentId = this.archivedScreenshotIds.get(source) ?? store.archive(id, partId, source);
+                    this.archivedScreenshotIds.set(source, attachmentId);
+                    ids.push(attachmentId);
+                }
                 catch (error) { console.warn('[MeetingPersistence] Screenshot could not be archived:', (error as Error).message); }
             }
             return ids;
@@ -639,6 +645,13 @@ export class MeetingPersistence {
 
     public get liveMeetingId(): string | null {
         return this.liveJournal.meetingId;
+    }
+
+    public archivedScreenshotPath(source: string): string | null {
+        const meetingId = this.liveMeetingId;
+        const id = this.archivedScreenshotIds.get(source);
+        if (!meetingId || !id) return null;
+        return new ChatAttachmentStore(app.getPath('userData')).resolveMeetingFiles(meetingId, [{ attachmentIds: [id] }])[0] ?? null;
     }
 
     // Told each time a meeting's notes are saved or regenerated, so search can
@@ -1750,12 +1763,6 @@ export class MeetingPersistence {
                     };
                     generationSucceeded = true;
 
-                    // CROSS-MEETING RECALL (Phase 13, behind meetingMemoryV2). Local-first,
-                    // deterministic, no LLM, no network. Compares this meeting's open
-                    // questions/risks to recent prior meetings to surface "still open from
-                    // last time". Degrades to nothing when there is no prior history.
-                    const recall = computeCrossMeetingRecall(meetingId, v3);
-                    if (recall) (summaryData as any).crossMeeting = recall;
                 }
             }
 
@@ -2593,16 +2600,6 @@ export class MeetingPersistence {
                 console.log(`[MeetingPersistence] regenerate: keeping the existing title "${existingTitle}" over the note-derived fallback.`);
             }
             const detailedSummary = buildV3DetailedSummary(v3, details.detailedSummary);
-            // "Capture key points" used to be erased by Regenerate: neither the
-            // "From earlier meetings" recall nor the structured memory record was
-            // carried into the rebuilt blob. The recall is recomputed against the
-            // NEW notes (the items it matches may have changed); the memory record
-            // is built from the transcript, which Regenerate does not change, so it
-            // is kept as saved.
-            const recall = computeCrossMeetingRecall(meetingId, v3);
-            if (recall) detailedSummary.crossMeeting = recall;
-            const prevMemory = (details.detailedSummary as any)?.meetingMemory;
-            if (prevMemory) detailedSummary.meetingMemory = prevMemory;
             const prevScreens = sharedScreenEntries((details.detailedSummary as any)?.sharedScreens);
             if (prevScreens.length > 0) detailedSummary.sharedScreens = prevScreens;
             // The notes being replaced stay as a version the meeting page shows
@@ -2803,31 +2800,6 @@ export function resolveRegenerateTarget<M extends { id: string; templateType: st
             : input.modes.find((m) => m.id === input.stored!.selectedModeId));
     const match = byId ?? input.modes.find((m) => m.templateType === templateType);
     return { templateType, explicitMode, explicitTemplate, byId, match };
-}
-
-// CROSS-MEETING RECALL (Phase 13, behind meetingMemoryV2 — "Capture key points").
-// Local-first, deterministic, no LLM, no network. Compares this meeting's open
-// questions, action items, risks and decisions to the 15 most recent other meetings
-// to surface "still open from last time" and earlier decisions. Returns null when the
-// switch is off, there is no prior history, or nothing matched. Shared by the
-// meeting-end save and Regenerate so the two can never disagree.
-function computeCrossMeetingRecall(
-    meetingId: string,
-    v3: import('./services/meeting/types').MeetingSummaryV3,
-): import('./services/meeting/CrossMeetingRecall').CrossMeetingResult | null {
-    try {
-        if (!isIntelligenceFlagEnabled('meetingMemoryV2')) return null;
-        const { CrossMeetingRecall, priorFromDetailedSummary } = require('./services/meeting/CrossMeetingRecall');
-        const recent = DatabaseManager.getInstance().getRecentMeetings(15)
-            .filter(m => m.id !== meetingId)
-            .map(priorFromDetailedSummary)
-            .filter((p: unknown): p is NonNullable<typeof p> => p !== null);
-        const recall = new CrossMeetingRecall().compute(v3, recent);
-        return recall.stillOpen.length > 0 ? recall : null;
-    } catch (xmErr) {
-        console.warn('[CrossMeetingRecall] skipped (non-fatal):', (xmErr as any)?.message);
-        return null;
-    }
 }
 
 // Build the persisted detailedSummary blob from a MeetingSummaryV3, preserving back-compat

@@ -196,7 +196,7 @@ test('Ultrafast uses the Responses endpoint in all three OpenAI answer paths and
   assert.equal(await helper.generateWithOpenai(question, 'instructions', imagePaths, ULTRAFAST_MODEL), 'complete');
 
   const imageParts = imagePaths.map((_, i) => ({
-    type: 'input_image', detail: 'auto', image_url: `data:image/png;base64,${Buffer.from(`screenshot ${i}`).toString('base64')}`,
+    type: 'input_image', detail: 'high', image_url: `data:image/png;base64,${Buffer.from(`screenshot ${i}`).toString('base64')}`,
   }));
   assert.equal(requests.length, 3);
   for (const [i, { url, body }] of requests.entries()) {
@@ -250,4 +250,39 @@ test('custom Responses providers extract JSON answers and only stream user-visib
   assert.equal(helper.parseStreamLine('data: {"type":"response.reasoning_text.delta","delta":"private"}'), '');
   assert.equal(helper.parseStreamLine('data: {"type":"response.completed","response":{"output":[]}}'), '');
   assert.throws(() => helper.parseStreamLine('data: {"type":"response.failed","response":{"error":{"message":"Tier unavailable"}}}'), /Tier unavailable/);
+});
+
+test('OpenAI Completions and Ultrafast reject a missing screenshot before sending a request', async t => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'natively-openai-missing-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  let requests = 0;
+  const helper = makeUltrafastHelper(async () => {
+    requests++;
+    throw new Error('Provider must not be called with a missing attachment');
+  });
+  helper.imageProfileFor = () => 'balanced';
+  const missing = path.join(temp, 'missing.png');
+  for (const tier of ['default', 'ultrafast']) {
+    helper.getOpenAiResponseTier = () => tier;
+    await assert.rejects(readStream(helper.streamWithOpenaiMultimodal('check it', [missing], undefined, ULTRAFAST_MODEL)),
+      /image attachment could not be read or resized/);
+  }
+  assert.equal(requests, 0);
+});
+
+test('OpenAI refuses more than its supported number of screenshots without reading files', async () => {
+  const helper = makeHelperWithStub([]);
+  helper.processImage = () => { throw new Error('Do not read any file'); };
+  await assert.rejects(helper.buildOpenAiRequestImages(Array(1501).fill('shot.png'), ULTRAFAST_MODEL, 'question'), /1,500 images per request/);
+});
+
+test('OpenAI accounts for image tokens together with the full transcript', async () => {
+  const helper = makeHelperWithStub([]);
+  helper.processImage = async () => ({ mimeType: 'image/jpeg', data: 'YQ==', width: 1536, height: 1536 });
+  const parts = await helper.buildOpenAiRequestImages(['shot.png'], 'gpt-4o-mini', 'Question');
+  assert.equal(parts[0].image_url.detail, 'high');
+  await assert.rejects(
+    helper.buildOpenAiRequestImages(Array(40).fill('shot.png'), 'gpt-4o-mini', 'Transcript. '.repeat(1000)),
+    /text and screenshots are estimated to exceed/,
+  );
 });
