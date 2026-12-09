@@ -19,6 +19,8 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Install Electron before parallel tests
+        run: node -p "require('electron')"
       - run: npm run typecheck:electron
       - run: npm run typecheck:ts7
       - run: npm run build:electron
