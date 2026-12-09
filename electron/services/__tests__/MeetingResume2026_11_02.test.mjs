@@ -509,7 +509,7 @@ describe('resuming a saved meeting (database)', () => {
         const screenshots = new ScreenshotHelper((ext, prefix) => persistence.allocateChatScreenshot(ext, prefix));
         const file = await screenshots.addExternalImage(Buffer.from('original image bytes'), 'png');
         const canceled = await screenshots.addExternalImage(Buffer.from('unsent bytes'), 'png');
-        assert.equal(path.dirname(file), path.join(tmpDir, 'chat-screenshots', chatAttachmentOwner(id)));
+        assert.equal(path.dirname(file), path.join(fs.realpathSync(tmpDir), 'chat-screenshots', chatAttachmentOwner(id)));
         assert.equal((await screenshots.deleteScreenshot(canceled)).success, true);
         assert.equal(fs.existsSync(canceled), false);
         assert.equal(screenshots.markSent(file), true);
